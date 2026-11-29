@@ -35,7 +35,10 @@ export function createRecognizer(getLang: () => string): Recognizer {
     r.continuous = true;
     r.interimResults = true;
     r.lang = getLang();
+    // Every handler ignores events from an instance that is no longer current (e.g. a late
+    // onend after abort()), so a quick stop/start can't orphan or duplicate sessions.
     r.onresult = (e) => {
+      if (rec !== r) return;
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i]!;
@@ -44,9 +47,12 @@ export function createRecognizer(getLang: () => string): Recognizer {
       }
       if (interim) partialCb(interim);
     };
-    r.onerror = (e) => errorCb(e.error);
+    r.onerror = (e) => {
+      if (rec === r) errorCb(e.error);
+    };
     // Chrome ends recognition on its own after silence; restart while we still want it.
     r.onend = () => {
+      if (rec !== r) return;
       rec = null;
       if (wanted) startNow();
     };

@@ -3,7 +3,15 @@ import type { Settings } from '../core/settings';
 import { buildSystemPrompt } from '../core/systemPrompt';
 import { SentenceChunker, stripMarkdown } from '../core/text';
 import type { Transcript } from '../core/transcript';
+import { classifyReplyError, type ReplyErrorKind } from '../voice/replyErrors';
 import type { PlaySound, Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
+
+/** Wait this long after Chrome's last final segment before answering, so short pauses don't cut the user off. */
+export const FINAL_DEBOUNCE_MS = 800;
+/** Ignore barge-in this long after the coach starts talking (its first syllables hitting the mic). */
+export const BARGE_IN_GRACE_MS = 250;
+/** Never wait longer than this for the auto-pause beep. */
+export const BEEP_TIMEOUT_MS = 1000;
 
 export interface CoachDeps {
   getSettings: () => Settings;
@@ -18,22 +26,26 @@ export interface CoachDeps {
   micPermission: () => Promise<boolean>;
 }
 
-export type CoachError = 'missingApiKey' | 'micDenied' | 'replyFailed' | 'recognitionFailed' | 'wakeWordUnavailable' | null;
+export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'wakeWordUnavailable' | 'voiceEngineFailed' | null;
 
 export interface CoachView {
   mode: Mode;
   currentCoachLine: string;
-  /** What the recognizer currently hears, before it is final. */
+  /** What the user is saying, before it is sent to the coach. */
   interimUser: string;
   error: CoachError;
+  /** Technical detail for errors the user can't act on directly. */
+  errorDetail?: string;
 }
 
-/** Errors that a new turn clears. Mic and wake-word problems stay until fixed. */
-const TRANSIENT_ERRORS: CoachError[] = ['missingApiKey', 'replyFailed', 'recognitionFailed'];
+/** Errors that a new turn clears. Mic, engine and wake-word problems stay until fixed. */
+const TRANSIENT_ERRORS: CoachError[] = ['missingApiKey', 'invalidApiKey', 'quota', 'modelNotFound', 'replyFailed', 'recognitionFailed'];
 
 interface Turn {
   abort: AbortController;
   streamDone: boolean;
+  /** false when a typed message was sent while idle: don't open the mic afterwards. */
+  listenAfter: boolean;
 }
 
 /** Runs the listening state machine's effects against the voice adapters. */
@@ -41,18 +53,24 @@ export class CoachController {
   private state: MachineState = INITIAL;
   private view: CoachView = { mode: INITIAL.mode, currentCoachLine: '', interimUser: '', error: null };
   private listeners = new Set<(v: CoachView) => void>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private followUpTimer: ReturnType<typeof setTimeout> | null = null;
+  private finalTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingFinal = '';
   private turn: Turn | null = null;
   private speakerBusy = false;
+  private coachSpeakSince = 0;
   private disposed = false;
 
   private readonly vadCallbacks = {
-    onSpeechStart: () => this.dispatch({ type: 'SPEECH_START' }),
+    onSpeechStart: () => {
+      if (this.state.mode === 'coachSpeaking' && Date.now() - this.coachSpeakSince < BARGE_IN_GRACE_MS) return;
+      this.dispatch({ type: 'SPEECH_START' });
+    },
     onSpeechEnd: () => this.dispatch({ type: 'SPEECH_END' }),
   };
 
   constructor(private deps: CoachDeps) {
-    deps.recognizer.onPartial((text) => this.setView({ interimUser: text }));
+    deps.recognizer.onPartial((text) => this.onUserPartial(text));
     deps.recognizer.onFinal((text) => this.onUserFinal(text));
     deps.recognizer.onError((code) => this.onRecognizerError(code));
     deps.speaker.onStart(() => {
@@ -100,7 +118,8 @@ export class CoachController {
     if (!clean) return;
     this.clearTransientError();
     this.deps.transcript.addFinal('user', 'text', clean);
-    await this.askCoach(clean, this.deps.getSettings().speakTypedReplies);
+    const idle = this.state.mode === 'waitingWake' || this.state.mode === 'autoPaused';
+    await this.askCoach(clean, this.deps.getSettings().speakTypedReplies, !idle);
   }
 
   subscribe(fn: (v: CoachView) => void): () => void {
@@ -111,10 +130,11 @@ export class CoachController {
 
   dispose(): void {
     this.stopCoach();
-    this.clearTimer();
+    this.clearFollowUpTimer();
+    this.clearPendingFinal();
     this.deps.recognizer.stop();
-    this.deps.vad.stop();
-    this.deps.wake.stop();
+    this.deps.vad.dispose();
+    this.deps.wake.dispose();
     this.disposed = true;
     this.listeners.clear();
   }
@@ -132,28 +152,29 @@ export class CoachController {
         return;
       case 'stopRecognition':
         d.recognizer.stop();
+        this.clearPendingFinal();
         this.setView({ interimUser: '' });
         return;
       case 'startFollowUpTimer':
-        this.clearTimer();
-        this.timer = setTimeout(() => {
-          this.timer = null;
+        this.clearFollowUpTimer();
+        this.followUpTimer = setTimeout(() => {
+          this.followUpTimer = null;
           this.dispatch({ type: 'FOLLOWUP_TIMEOUT' });
         }, d.getSettings().followUpWindowMs);
         return;
       case 'clearFollowUpTimer':
-        this.clearTimer();
+        this.clearFollowUpTimer();
         return;
       case 'askCoach':
-        if (e.type === 'USER_FINAL') void this.askCoach(e.text, true);
+        if (e.type === 'USER_FINAL') void this.askCoach(e.text, true, true);
         return;
       case 'stopCoach':
         this.stopCoach();
         return;
       case 'playBeep':
-        d.beep()
-          .catch(() => {})
-          .then(() => this.dispatch({ type: 'BEEP_DONE' }));
+        Promise.race([d.beep().catch(() => {}), new Promise<void>((r) => setTimeout(r, BEEP_TIMEOUT_MS))]).then(() =>
+          this.dispatch({ type: 'BEEP_DONE' }),
+        );
         return;
       case 'micOn':
         void this.micOn();
@@ -166,32 +187,40 @@ export class CoachController {
         d.vad.setSensitivity('normal');
         return;
       case 'vadBargeIn':
+        this.coachSpeakSince = Date.now();
         d.vad.setSensitivity('bargeIn');
         return;
     }
   }
 
+  /** Starts VAD then the wake word; a mute or dispose that arrives meanwhile wins. */
   private async micOn(): Promise<void> {
+    const cancelled = () => this.disposed || this.state.mode === 'muted';
     try {
       await this.deps.vad.start(this.vadCallbacks);
+      if (cancelled()) {
+        this.deps.vad.stop();
+        return;
+      }
     } catch (err) {
       console.error('VAD failed to start', err);
-      this.setView({ error: 'micDenied' });
-      return;
+      this.setView({ error: 'voiceEngineFailed', errorDetail: err instanceof Error ? err.message : String(err) });
+      if (cancelled()) return;
     }
     try {
       await this.deps.wake.start(() => this.dispatch({ type: 'WAKE' }));
+      if (cancelled()) this.deps.wake.stop();
     } catch (err) {
       console.warn('Wake word unavailable', err);
-      this.setView({ error: 'wakeWordUnavailable' });
+      if (!this.view.error) this.setView({ error: 'wakeWordUnavailable' });
     }
   }
 
   // ---------- coach turns ----------
 
-  private async askCoach(userText: string, speak: boolean): Promise<void> {
+  private async askCoach(userText: string, speak: boolean, listenAfter: boolean): Promise<void> {
     this.stopCoach();
-    const turn: Turn = { abort: new AbortController(), streamDone: false };
+    const turn: Turn = { abort: new AbortController(), streamDone: false, listenAfter };
     this.turn = turn;
     const { transcript, speaker, reply } = this.deps;
     const source = speak ? 'voice' : 'text';
@@ -220,12 +249,13 @@ export class CoachController {
       }
       if (turn.abort.signal.aborted) return;
       emit(chunker.flush());
+      if (said === 0) this.setView({ error: 'replyFailed' });
     } catch (err) {
       if (turn.abort.signal.aborted) return;
       emit(chunker.flush());
-      const message = err instanceof Error ? err.message : String(err);
-      if (message !== 'missingApiKey') console.error('Coach reply failed', err);
-      this.setView({ error: message === 'missingApiKey' ? 'missingApiKey' : 'replyFailed' });
+      const kind = classifyReplyError(err);
+      if (kind !== 'missingApiKey') console.error('Coach reply failed', err);
+      this.setView({ error: kind });
     }
     transcript.finalize('coach');
     turn.streamDone = true;
@@ -236,7 +266,7 @@ export class CoachController {
     const turn = this.turn;
     if (!turn || !turn.streamDone || this.speakerBusy) return;
     this.turn = null;
-    this.dispatch({ type: 'COACH_TURN_DONE' });
+    this.dispatch({ type: 'COACH_TURN_DONE', listen: turn.listenAfter });
   }
 
   private stopCoach(): void {
@@ -251,12 +281,37 @@ export class CoachController {
 
   // ---------- recognizer ----------
 
+  private onUserPartial(text: string): void {
+    this.setView({ interimUser: [this.pendingFinal, text].filter(Boolean).join(' ') });
+    if (this.pendingFinal) this.armFinalTimer();
+  }
+
+  /** Chrome finalizes after short pauses; collect segments until the user has really stopped. */
   private onUserFinal(text: string): void {
     const clean = text.trim();
-    this.setView({ interimUser: '' });
     if (!clean || this.state.mode !== 'listening') return;
-    this.deps.transcript.addFinal('user', 'voice', clean);
-    this.dispatch({ type: 'USER_FINAL', text: clean });
+    this.pendingFinal = [this.pendingFinal, clean].filter(Boolean).join(' ');
+    this.setView({ interimUser: this.pendingFinal });
+    this.armFinalTimer();
+  }
+
+  private armFinalTimer(): void {
+    if (this.finalTimer !== null) clearTimeout(this.finalTimer);
+    this.finalTimer = setTimeout(() => {
+      this.finalTimer = null;
+      const text = this.pendingFinal;
+      this.pendingFinal = '';
+      this.setView({ interimUser: '' });
+      if (!text || this.state.mode !== 'listening') return;
+      this.deps.transcript.addFinal('user', 'voice', text);
+      this.dispatch({ type: 'USER_FINAL', text });
+    }, FINAL_DEBOUNCE_MS);
+  }
+
+  private clearPendingFinal(): void {
+    if (this.finalTimer !== null) clearTimeout(this.finalTimer);
+    this.finalTimer = null;
+    this.pendingFinal = '';
   }
 
   private onRecognizerError(code: string): void {
@@ -268,13 +323,13 @@ export class CoachController {
 
   // ---------- helpers ----------
 
-  private clearTimer(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
+  private clearFollowUpTimer(): void {
+    if (this.followUpTimer !== null) clearTimeout(this.followUpTimer);
+    this.followUpTimer = null;
   }
 
   private clearTransientError(): void {
-    if (TRANSIENT_ERRORS.includes(this.view.error)) this.setView({ error: null });
+    if (TRANSIENT_ERRORS.includes(this.view.error)) this.setView({ error: null, errorDetail: undefined });
   }
 
   private setView(patch: Partial<CoachView>): void {

@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, type Settings } from '../core/settings';
 import { Transcript } from '../core/transcript';
 import type { HistoryTurn } from '../core/transcript';
 import type { Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
-import { CoachController, type CoachDeps, type CoachView } from './coachController';
+import { BARGE_IN_GRACE_MS, CoachController, FINAL_DEBOUNCE_MS, type CoachDeps, type CoachView } from './coachController';
 
 // ---------- fakes ----------
 class FakeRecognizer implements Recognizer {
@@ -40,6 +40,7 @@ class FakeVad implements Vad {
   start = vi.fn(async (cb: { onSpeechStart(): void; onSpeechEnd(): void }) => { this.cb = cb; });
   setSensitivity = vi.fn();
   stop = vi.fn();
+  dispose = vi.fn();
   speechStart() { this.cb?.onSpeechStart(); }
   speechEnd() { this.cb?.onSpeechEnd(); }
 }
@@ -49,6 +50,7 @@ class FakeWake implements WakeWord {
   fail = false;
   start = vi.fn(async (cb: () => void) => { if (this.fail) throw new Error('no key'); this.onWake = cb; });
   stop = vi.fn();
+  dispose = vi.fn();
   wake() { this.onWake?.(); }
 }
 
@@ -105,6 +107,16 @@ function askByVoice(text: string) {
   deps.wake.wake();
   deps.vad.speechStart();
   deps.recognizer.final(text);
+  vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
+}
+
+/** Get the coach speaking its first sentence, past the barge-in grace period. */
+async function coachSpeaking(sentence = 'First step is long. ') {
+  askByVoice('help');
+  await flush();
+  deps.reply.push(sentence);
+  await flush();
+  vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
 }
 
 beforeEach(() => {
@@ -151,6 +163,9 @@ describe('CoachController', () => {
     expect(view.interimUser).toBe('how do');
     expect(deps.transcript.entries()).toHaveLength(0);
     deps.recognizer.final('how do I');
+    expect(view.interimUser).toBe('how do I');
+    expect(deps.transcript.entries()).toHaveLength(0);
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
     expect(view.interimUser).toBe('');
   });
 
@@ -158,6 +173,7 @@ describe('CoachController', () => {
     await make();
     deps.wake.wake();
     deps.recognizer.final('   ');
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
     expect(deps.reply.stream).not.toHaveBeenCalled();
     expect(view.mode).toBe('listening');
   });
@@ -186,10 +202,7 @@ describe('CoachController', () => {
 
   it('barge-in stops the coach and listens again', async () => {
     await make();
-    askByVoice('help');
-    await flush();
-    deps.reply.push('First step is long. ');
-    await flush();
+    await coachSpeaking();
     expect(deps.vad.setSensitivity).toHaveBeenLastCalledWith('bargeIn');
     const signal = deps.reply.calls[0]!.signal;
     deps.recognizer.start.mockClear();
@@ -272,6 +285,8 @@ describe('CoachController', () => {
     expect(deps.transcript.entries().at(-1)).toMatchObject({ role: 'coach', text: 'Step one.', final: true });
     expect(view.error).toBe('replyFailed');
     expect(view.mode).toBe('listening');
+    vi.advanceTimersByTime(settings.followUpWindowMs);
+    expect(deps.beep).toHaveBeenCalledTimes(1);
   });
 
   it('mic denied stops start-up with an error', async () => {
@@ -317,6 +332,22 @@ describe('CoachController', () => {
     await p;
     expect(deps.speaker.speak).toHaveBeenCalledWith('Check similar cars.');
     expect(view.mode).toBe('coachSpeaking');
+    deps.speaker.finish();
+    // Typed while idle: don't open the mic afterwards.
+    expect(view.mode).toBe('waitingWake');
+    expect(deps.recognizer.start).not.toHaveBeenCalled();
+  });
+
+  it('typed message while listening keeps the follow-up window', async () => {
+    await make();
+    deps.wake.wake();
+    const p = c.sendTyped('and then?');
+    await flush();
+    deps.reply.push('Add photos. ');
+    deps.reply.push(null);
+    await p;
+    deps.speaker.finish();
+    expect(view.mode).toBe('listening');
   });
 
   it('typed message with voice replies off is only shown', async () => {
@@ -387,5 +418,107 @@ describe('CoachController', () => {
     c.pause();
     deps.wake.wake();
     expect(view.error).toBeNull();
+  });
+
+  // ---------- review fixes ----------
+
+  it('an empty reply shows an error', async () => {
+    await make();
+    askByVoice('help');
+    await flush();
+    deps.reply.push(null);
+    await flush();
+    expect(view.error).toBe('replyFailed');
+    expect(view.mode).toBe('listening');
+  });
+
+  it('classifies an invalid key error', async () => {
+    await make();
+    askByVoice('help');
+    await flush();
+    deps.reply.push(new Error('API key not valid. Please pass a valid API key.'));
+    await flush();
+    expect(view.error).toBe('invalidApiKey');
+  });
+
+  it('waits for a pause before answering, joining final segments', async () => {
+    await make();
+    deps.wake.wake();
+    deps.recognizer.final('how do I');
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS - 100);
+    deps.recognizer.partial('um list');
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS - 100);
+    deps.recognizer.final('list my car');
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS - 1);
+    expect(deps.reply.stream).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(deps.reply.calls[0]?.userText).toBe('how do I list my car');
+    expect(deps.transcript.entries().filter((e) => e.role === 'user')).toHaveLength(1);
+  });
+
+  it('ignores barge-in during the grace period after the coach starts', async () => {
+    await make();
+    askByVoice('help');
+    await flush();
+    deps.reply.push('Step one. ');
+    await flush();
+    deps.speaker.stop.mockClear();
+    deps.vad.speechStart();
+    expect(view.mode).toBe('coachSpeaking');
+    expect(deps.speaker.stop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
+    deps.vad.speechStart();
+    expect(view.mode).toBe('listening');
+  });
+
+  it('talk-now while the coach speaks interrupts it', async () => {
+    await make();
+    await coachSpeaking();
+    c.talkNow();
+    expect(deps.speaker.stop).toHaveBeenCalled();
+    expect(view.mode).toBe('listening');
+  });
+
+  it('a VAD start failure shows the engine error and still starts the wake word', async () => {
+    const vad = new FakeVad();
+    vad.start = vi.fn(async () => { throw new Error('ort wasm failed'); });
+    await make({ vad });
+    expect(view.error).toBe('voiceEngineFailed');
+    expect(view.errorDetail).toContain('ort wasm failed');
+    expect(deps.wake.start).toHaveBeenCalled();
+  });
+
+  it('muting while the mic is still starting turns it off once started', async () => {
+    let release!: () => void;
+    const vad = new FakeVad();
+    vad.start = vi.fn(() => new Promise<void>((r) => (release = r)));
+    deps = undefined as never;
+    const starting = make({ vad });
+    await flush();
+    c.toggleMute();
+    vad.stop.mockClear();
+    release();
+    await starting;
+    await flush();
+    expect(view.mode).toBe('muted');
+    expect(vad.stop).toHaveBeenCalled();
+    expect(deps.wake.start).not.toHaveBeenCalled();
+  });
+
+  it('dispose releases the voice engines', async () => {
+    await make();
+    c.dispose();
+    expect(deps.vad.dispose).toHaveBeenCalled();
+    expect(deps.wake.dispose).toHaveBeenCalled();
+  });
+
+  it('a beep that never finishes still returns to waiting', async () => {
+    await make({ beep: vi.fn(() => new Promise<void>(() => {})) });
+    deps.wake.wake();
+    vi.advanceTimersByTime(settings.followUpWindowMs);
+    expect(view.mode).toBe('autoPaused');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(view.mode).toBe('waitingWake');
   });
 });

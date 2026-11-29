@@ -18,7 +18,7 @@ function useVoices(): string[] {
   return voices;
 }
 
-function ErrorBanner({ error, onOpenSettings, onRetry }: { error: CoachError; onOpenSettings: () => void; onRetry: () => void }) {
+function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachError; detail?: string; onOpenSettings: () => void; onRetry: () => void }) {
   if (!error) return null;
   switch (error) {
     case 'missingApiKey':
@@ -32,6 +32,26 @@ function ErrorBanner({ error, onOpenSettings, onRetry }: { error: CoachError; on
         <div className="banner">
           <button className="link" onClick={openPermissionPage}>Allow microphone access</button>, then{' '}
           <button className="link" onClick={onRetry}>Retry</button>.
+        </div>
+      );
+    case 'invalidApiKey':
+      return (
+        <div className="banner">
+          Gemini rejected the API key. Check it in <button className="link" onClick={onOpenSettings}>Settings</button>.
+        </div>
+      );
+    case 'quota':
+      return <div className="banner">Gemini's free-tier limit was reached. Wait a minute and try again.</div>;
+    case 'modelNotFound':
+      return (
+        <div className="banner">
+          That Gemini model wasn't found. Check the model name in <button className="link" onClick={onOpenSettings}>Settings</button>.
+        </div>
+      );
+    case 'voiceEngineFailed':
+      return (
+        <div className="banner">
+          Speech detection failed to start{detail ? ` (${detail})` : ''}. <button className="link" onClick={onRetry}>Retry</button>
         </div>
       );
     case 'replyFailed':
@@ -87,7 +107,7 @@ export default function App() {
               </button>
             </div>
           </section>
-          <ErrorBanner error={view.error} onOpenSettings={() => setShowSettings(true)} onRetry={retry} />
+          <ErrorBanner error={view.error} detail={view.errorDetail} onOpenSettings={() => setShowSettings(true)} onRetry={retry} />
           <ChatHistory entries={entries} interimUser={view.interimUser} />
           <Composer onSend={(t) => void controller.current?.sendTyped(t)} onTalkNow={() => controller.current?.talkNow()} talkDisabled={muted} />
         </>

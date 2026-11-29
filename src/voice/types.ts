@@ -30,13 +30,19 @@ export interface Speaker {
 export interface Vad {
   start(cb: { onSpeechStart(): void; onSpeechEnd(): void }): Promise<void>;
   setSensitivity(mode: 'normal' | 'bargeIn'): void;
+  /** Pauses listening (mic off); start() resumes. */
   stop(): void;
+  /** Releases the mic and the model for good. */
+  dispose(): void;
 }
 
 /** Local wake word detection. */
 export interface WakeWord {
   start(onWake: () => void): Promise<void>;
+  /** Mic off; start() resumes. */
   stop(): void;
+  /** Releases the mic and the engine for good. */
+  dispose(): void;
 }
 
 export type PlaySound = () => Promise<void>;

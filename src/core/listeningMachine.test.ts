@@ -76,6 +76,17 @@ describe('listening machine', () => {
     });
   });
 
+  it('coachSpeaking + COACH_TURN_DONE with listen:false (typed from idle) → waitingWake', () => {
+    expect(transition(st('coachSpeaking'), E('COACH_TURN_DONE', { listen: false }))).toEqual({ state: st('waitingWake'), effects: ['vadNormal'] });
+  });
+
+  it.each<Mode>(['thinking', 'coachSpeaking'])('%s + TALK_NOW interrupts the coach and listens', (m) => {
+    expect(transition(st(m), E('TALK_NOW'))).toEqual({
+      state: st('listening'),
+      effects: ['stopCoach', 'vadNormal', 'playTick', 'startRecognition', 'startFollowUpTimer'],
+    });
+  });
+
   it('autoPaused + BEEP_DONE → waitingWake', () => {
     expect(transition(st('autoPaused'), E('BEEP_DONE'))).toEqual({ state: st('waitingWake'), effects: [] });
   });
