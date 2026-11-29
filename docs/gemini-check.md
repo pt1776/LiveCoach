@@ -19,3 +19,10 @@ Replies contain markdown (`**bold**`), so the system prompt or the speech layer 
 ## Per the spec
 
 The design says: if the natural-voice Live model isn't available on the free tier, **stop and report back** before switching models or requiring a paid key. Build is paused at Task 1, step 6.
+
+## v0.2 vision check — 2026-11-29 (`scripts/check-gemini-vision.mjs`)
+
+Free key, `gemini-3.5-flash-lite`, 1280×720 PNG fixture (generic shop page), streamed:
+- **Images accepted.** The gate passes.
+- Pointing accuracy: the returned point was 0–1 units off the true button centre on the 0–1000 scale, in all 3 runs.
+- Time to the end of `</say>`: 2.2 / 2.6 / 3.1 s (median 2.55 s), measured with full-size PNG. This is above the ~2 s target, so v0.2 uses the "screenshot only when needed" policy, a downscaled JPEG, and speaks `<say>` sentences as they stream.
