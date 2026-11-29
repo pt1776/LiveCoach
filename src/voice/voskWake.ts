@@ -6,6 +6,7 @@ import { heardWakePhrase, WAKE_GRAMMAR } from './wakePhrase';
 const SAMPLE_RATE = 16000;
 const BLOCK = 4096; // ~256 ms per chunk sent to the recognizer
 const COOLDOWN_MS = 1500;
+const LOAD_TIMEOUT_MS = 60000;
 
 let modelPromise: Promise<Model> | null = null;
 
@@ -18,13 +19,32 @@ function loadModel(): Promise<Model> {
   if (modelPromise) return modelPromise;
   const OriginalWorker = globalThis.Worker;
   const workerUrl = browser.runtime.getURL('/vosk/vosk-worker.js');
+  // createModel never rejects if the worker crashes, so surface crashes and stalls ourselves.
+  let failLoad: (err: Error) => void = () => {};
+  const failed = new Promise<never>((_, reject) => (failLoad = reject));
   globalThis.Worker = class extends OriginalWorker {
     constructor(_blobUrl: string | URL, options?: WorkerOptions) {
       super(workerUrl, options);
+      console.info('[wake] vosk worker created from', workerUrl);
+      this.addEventListener('error', (e) => {
+        console.error('[wake] vosk worker error', e.message, e);
+        failLoad(new Error(`wake word engine crashed: ${e.message}`));
+      });
+      this.addEventListener('messageerror', (e) => console.error('[wake] vosk worker messageerror', e));
+      this.addEventListener('message', (e) => console.debug('[wake] vosk worker message', e.data));
     }
   } as typeof Worker;
   try {
-    modelPromise = createModel(browser.runtime.getURL('/vosk/vosk-model-small-en-us-0.15.tar.gz'));
+    console.info('[wake] loading vosk model…');
+    const t0 = performance.now();
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('wake word model took too long to load')), LOAD_TIMEOUT_MS),
+    );
+    modelPromise = Promise.race([createModel(browser.runtime.getURL('/vosk/vosk-model-small-en-us-0.15.tar.gz')), failed, timeout]);
+    modelPromise.then(
+      () => console.info(`[wake] vosk model loaded in ${Math.round(performance.now() - t0)} ms`),
+      (err) => console.error('[wake] vosk model failed to load', err),
+    );
   } finally {
     globalThis.Worker = OriginalWorker;
   }
@@ -63,8 +83,16 @@ export function createWakeWord(): WakeWord {
           r.retrieveFinalResult(); // reset so the same words don't trigger twice
           onWakeCb();
         };
-        r.on('partialresult', (m) => check((m as { result: { partial: string } }).result.partial));
-        r.on('result', (m) => check((m as { result: { text: string } }).result.text));
+        r.on('partialresult', (m) => {
+          const partial = (m as { result: { partial: string } }).result.partial;
+          if (partial) console.debug('[wake] partial:', partial);
+          check(partial);
+        });
+        r.on('result', (m) => {
+          const text = (m as { result: { text: string } }).result.text;
+          if (text) console.info('[wake] heard:', text);
+          check(text);
+        });
         recognizer = r;
       }
       const rec = recognizer;
@@ -91,6 +119,7 @@ export function createWakeWord(): WakeWord {
         }
       };
       c.createMediaStreamSource(s).connect(node);
+      console.info(`[wake] listening for "hey coach" (mic ${s.getAudioTracks()[0]?.label ?? '?'}, ${c.sampleRate} Hz)`);
     },
     stop() {
       wanted = false;

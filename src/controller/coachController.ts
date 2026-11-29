@@ -84,7 +84,9 @@ export class CoachController {
   }
 
   async start(): Promise<void> {
-    if (!(await this.deps.micPermission())) {
+    const granted = await this.deps.micPermission();
+    console.info('[coach] mic permission', granted ? 'granted' : 'NOT granted');
+    if (!granted) {
       this.setView({ error: 'micDenied' });
       return;
     }
@@ -198,6 +200,7 @@ export class CoachController {
     const cancelled = () => this.disposed || this.state.mode === 'muted';
     try {
       await this.deps.vad.start(this.vadCallbacks);
+      console.info('[coach] speech detection (VAD) running');
       if (cancelled()) {
         this.deps.vad.stop();
         return;
@@ -208,7 +211,12 @@ export class CoachController {
       if (cancelled()) return;
     }
     try {
-      await this.deps.wake.start(() => this.dispatch({ type: 'WAKE' }));
+      console.info('[coach] starting wake word…');
+      await this.deps.wake.start(() => {
+        console.info('[coach] WAKE');
+        this.dispatch({ type: 'WAKE' });
+      });
+      console.info('[coach] wake word running');
       if (cancelled()) this.deps.wake.stop();
     } catch (err) {
       console.warn('Wake word unavailable', err);
