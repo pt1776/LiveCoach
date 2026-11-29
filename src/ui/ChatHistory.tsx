@@ -3,7 +3,11 @@ import type { Entry } from '../core/transcript';
 
 export function ChatHistory({ entries, interimUser }: { entries: readonly Entry[]; interimUser: string }) {
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [entries, interimUser]);
+  // Block body on purpose: newer Chrome returns a Promise from scrollIntoView, and an effect must
+  // return nothing or a cleanup function.
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' });
+  }, [entries, interimUser]);
 
   return (
     <div className="history" role="log" aria-label="Conversation">
