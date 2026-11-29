@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Entry } from '../core/transcript';
+import { Markdown } from './Markdown';
 
 export function ChatHistory({ entries, interimUser }: { entries: readonly Entry[]; interimUser: string }) {
   const end = useRef<HTMLDivElement>(null);
@@ -18,6 +19,7 @@ export function ChatHistory({ entries, interimUser }: { entries: readonly Entry[
             {e.source === 'voice' ? '🎤' : '⌨'}
           </span>
           {e.text}
+          {e.markdown && <Markdown text={e.markdown} />}
         </div>
       ))}
       {interimUser && <div className="bubble bubble--user bubble--interim">{interimUser}</div>}

@@ -74,3 +74,16 @@ button:disabled { opacity: 0.45; cursor: default; }
 .crash h2 { font-size: 15px; margin: 0 0 8px; }
 .crash pre { white-space: pre-wrap; font-size: 11px; background: var(--coach); padding: 8px; border-radius: 6px; max-height: 60vh; overflow: auto; }
 .crash button { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
+
+/* v0.2: chat detail (markdown, math, code) and fill controls */
+.md { margin-top: 6px; font-size: 13px; line-height: 1.5; }
+.md p { margin: 4px 0; }
+.md .katex-display { margin: 6px 0; overflow-x: auto; overflow-y: hidden; }
+.codeblock { position: relative; margin: 6px 0; }
+.codeblock pre { margin: 0; padding: 8px 10px; padding-right: 52px; border-radius: 6px; background: #0b1020; color: #e5e7eb; font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-x: auto; white-space: pre; }
+.codeblock .copy { position: absolute; top: 4px; right: 4px; font-size: 11px; padding: 2px 8px; border-radius: 4px; border: 1px solid #ffffff33; background: #ffffff14; color: #e5e7eb; }
+.bubble--user .md { color: inherit; }
+.fill-ask { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.fill-ask span { flex: 1; }
+.pill--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.fill-undo { padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px; }

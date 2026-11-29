@@ -14,3 +14,14 @@ describe('ChatHistory', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
 });
+
+describe('ChatHistory chat detail', () => {
+  it('shows the coach markdown under the spoken text', () => {
+    Element.prototype.scrollIntoView = vi.fn() as never;
+    const { container } = render(
+      <ChatHistory entries={[{ id: '1', role: 'coach', source: 'voice', text: "Here's how I'd write the next line.", markdown: '$$2x = 10$$', final: true }]} interimUser="" />,
+    );
+    expect(container.textContent).toContain("Here's how I'd write the next line.");
+    expect(container.querySelector('.bubble .katex')).not.toBeNull();
+  });
+});

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CoachError } from '@/src/controller/coachController';
 import { ChatHistory } from '@/src/ui/ChatHistory';
 import { Composer } from '@/src/ui/Composer';
+import { FillControls, PageAccessBanner } from '@/src/ui/FillControls';
 import { Orb } from '@/src/ui/Orb';
 import { SettingsView } from '@/src/ui/SettingsView';
 import { useCoach } from '@/src/ui/useCoach';
@@ -109,7 +110,15 @@ export default function App() {
             </div>
           </section>
           <ErrorBanner error={view.error} detail={view.errorDetail} onOpenSettings={() => setShowSettings(true)} onRetry={retry} />
+          <PageAccessBanner access={view.pageAccess} />
           <ChatHistory entries={entries} interimUser={view.interimUser} />
+          <FillControls
+            pendingFill={view.pendingFill}
+            canUndo={view.canUndoFill}
+            onYes={() => controller.current?.acceptFill()}
+            onNo={() => controller.current?.declineFill()}
+            onUndo={() => controller.current?.undoFill()}
+          />
           <Composer onSend={(t) => void controller.current?.sendTyped(t)} onTalkNow={() => controller.current?.talkNow()} talkDisabled={muted} />
         </>
       )}
