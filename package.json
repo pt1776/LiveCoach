@@ -16,7 +16,8 @@
     "copy-assets": "node scripts/copy-assets.mjs && node scripts/extract-vosk-worker.mjs && node scripts/fetch-vosk-model.mjs && node scripts/fetch-kokoro.mjs",
     "predev": "npm run copy-assets",
     "prebuild": "npm run copy-assets",
-    "test": "vitest run"
+    "test": "vitest run",
+    "postbuild": "node scripts/verify-build.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

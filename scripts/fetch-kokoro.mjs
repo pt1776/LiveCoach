@@ -37,5 +37,6 @@ const ortDir = existsSync('node_modules/@huggingface/transformers/node_modules/o
   ? 'node_modules/@huggingface/transformers/node_modules/onnxruntime-web/dist'
   : 'node_modules/onnxruntime-web/dist';
 mkdirSync('public/kokoro/ort', { recursive: true });
-for (const f of ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs']) copyFileSync(join(ortDir, f), join('public/kokoro/ort', f));
+// transformers.js loads the JSEP build (WebGPU-capable, also runs on plain WASM).
+for (const f of ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jsep.mjs']) copyFileSync(join(ortDir, f), join('public/kokoro/ort', f));
 console.log('kokoro model, voices and runtime ready');
