@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { BUILD_GEMINI_KEY } from '../core/envKey';
 import type { Settings } from '../core/settings';
 
 interface Props {
@@ -30,7 +31,10 @@ export function SettingsView({ initial, voices, onSave, onClose }: Props) {
 
       <label htmlFor="geminiKey">Gemini API key</label>
       <input id="geminiKey" type="password" autoComplete="off" value={s.geminiApiKey} onChange={(e) => set('geminiApiKey', e.target.value.trim())} />
-      <small>Free at aistudio.google.com/apikey. Stored only in this browser.</small>
+      <small>
+        Free at aistudio.google.com/apikey. Stored only in this browser.
+        {BUILD_GEMINI_KEY && !s.geminiApiKey && ' Leave empty to use the key from .env.local.'}
+      </small>
 
       <label htmlFor="model">Gemini model</label>
       <input id="model" value={s.textModel} onChange={(e) => set('textModel', e.target.value.trim())} />

@@ -4,7 +4,8 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   // Readable stack traces while v0.1 is being tested.
-  vite: () => ({ build: { sourcemap: true } }),
+  // GEMINI_ exposes GEMINI_API_KEY from .env.local to the build (see src/core/envKey.ts).
+  vite: () => ({ build: { sourcemap: true }, envPrefix: ['WXT_', 'VITE_', 'GEMINI_'] }),
   manifest: {
     name: 'LiveCoach',
     description: 'Voice coach that guides you through tasks on any website',
