@@ -23,4 +23,10 @@ describe('buildSystemPrompt', () => {
   it('tells the model not to repeat an unfinished step word for word', () => {
     expect(buildSystemPrompt()).toContain('do not repeat it word for word');
   });
+
+  it('explains off-screen elements and dropdowns', () => {
+    const p = buildSystemPrompt();
+    expect(p).toContain('(off-screen)');
+    expect(p).toContain('open the dropdown');
+  });
 });

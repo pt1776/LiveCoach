@@ -13,6 +13,8 @@ export interface ElementDesc {
   label: string;
   value?: string;
   rect: Rect;
+  /** Rendered on the page but scrolled out of view (the pointer scrolls to it). */
+  offscreen?: boolean;
 }
 export type FieldKind = 'input' | 'textarea' | 'contenteditable' | 'canvasEditor' | 'codeEditor';
 export interface FieldDesc {
@@ -36,18 +38,27 @@ export interface PageContext {
 /** Layout access, injectable because jsdom has none. */
 export interface Layout {
   rect(el: Element): DOMRect;
+  /** On screen right now. */
   visible(el: Element): boolean;
+  /** Drawn on the page (maybe scrolled away), not hidden. Defaults to visible(). */
+  rendered?(el: Element): boolean;
+}
+
+function isRendered(el: Element): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.width < 2 || r.height < 2) return false;
+  const s = getComputedStyle(el);
+  return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
 }
 
 export const browserLayout: Layout = {
   rect: (el) => el.getBoundingClientRect(),
   visible: (el) => {
     const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return false;
     if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;
-    const s = getComputedStyle(el);
-    return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
+    return isRendered(el);
   },
+  rendered: isRendered,
 };
 
 const INTERACTIVE =
@@ -138,9 +149,9 @@ function toRect(r: DOMRect): Rect {
   return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
 }
 
-function describe(el: Element, index: number, layout: Layout): ElementDesc {
+function describe(el: Element, index: number, layout: Layout, offscreen = false): ElementDesc {
   const value = valueOf(el);
-  return { index, role: roleOf(el), label: labelOf(el), ...(value ? { value: clean(value, 40) } : {}), rect: toRect(layout.rect(el)) };
+  return { index, role: roleOf(el), label: labelOf(el), ...(value ? { value: clean(value, 40) } : {}), rect: toRect(layout.rect(el)), offscreen };
 }
 
 function deepActiveElement(doc: Document): Element | null {
@@ -194,7 +205,8 @@ export function collectContext(doc: Document, hoverEl: Element | null, layout: L
   const cx = viewport.w / 2;
   const cy = viewport.h / 2;
 
-  const candidates: { el: Element; order: number; dist: number }[] = [];
+  const rendered = (el: Element) => (layout.rendered ? layout.rendered(el) : layout.visible(el));
+  const candidates: { el: Element; order: number; dist: number; onScreen: boolean }[] = [];
   let order = 0;
   let canvasArea = 0;
   for (const el of allElements(doc)) {
@@ -202,15 +214,16 @@ export function collectContext(doc: Document, hoverEl: Element | null, layout: L
       const r = layout.rect(el);
       canvasArea = Math.max(canvasArea, r.width * r.height);
     }
-    if (!el.matches(INTERACTIVE) || !layout.visible(el)) continue;
+    // Include elements that are drawn but scrolled away (sidebar filters further down, etc.).
+    if (!el.matches(INTERACTIVE) || !rendered(el)) continue;
     const r = layout.rect(el);
-    candidates.push({ el, order: order++, dist: Math.hypot(r.x + r.width / 2 - cx, r.y + r.height / 2 - cy) });
+    candidates.push({ el, order: order++, dist: Math.hypot(r.x + r.width / 2 - cx, r.y + r.height / 2 - cy), onScreen: layout.visible(el) });
   }
-  const kept = candidates
-    .sort((a, b) => a.dist - b.dist)
+  const keptCandidates = candidates
+    .sort((a, b) => Number(b.onScreen) - Number(a.onScreen) || a.dist - b.dist) // on-screen first, then nearest
     .slice(0, maxElements)
-    .sort((a, b) => a.order - b.order)
-    .map((c) => c.el);
+    .sort((a, b) => a.order - b.order);
+  const kept = keptCandidates.map((c) => c.el);
   lastElements = kept;
 
   const hoverTarget = hoverEl ? (hoverEl.closest(INTERACTIVE) ?? hoverEl) : null;
@@ -221,7 +234,7 @@ export function collectContext(doc: Document, hoverEl: Element | null, layout: L
     selection: (win.getSelection()?.toString() ?? '').trim().slice(0, MAX_SELECTION),
     hover: hoverTarget ? { ...describe(hoverTarget, 0, layout), label: labelOf(hoverTarget) || clean(hoverTarget.textContent, 120) } : null,
     focused: active ? describeField(active, url) : null,
-    elements: kept.map((el, i) => describe(el, i + 1, layout)),
+    elements: keptCandidates.map((c, i) => describe(c.el, i + 1, layout, !c.onScreen)),
     canvasHeavy: canvasArea > 0.4 * viewport.w * viewport.h,
     viewport,
   };
@@ -249,6 +262,8 @@ export function formatContextForModel(ctx: PageContext): string {
     );
   }
   lines.push('Clickable elements:');
-  for (const e of ctx.elements) lines.push(`[${e.index}] ${e.role} ${q(clean(e.label, 50))}${e.value ? ` value=${q(e.value)}` : ''}`);
+  for (const e of ctx.elements) {
+    lines.push(`[${e.index}] ${e.role} ${q(clean(e.label, 50))}${e.value ? ` value=${q(e.value)}` : ''}${e.offscreen ? ' (off-screen)' : ''}`);
+  }
   return lines.join('\n');
 }

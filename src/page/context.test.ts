@@ -148,3 +148,32 @@ describe('sensitive fields', () => {
     expect(ctx.focused).toBeNull();
   });
 });
+
+describe('off-screen elements', () => {
+  const scrollLayout: Layout = {
+    rect: layout.rect,
+    visible: (el) => !(el as HTMLElement).hasAttribute?.('data-offscreen') && !(el as HTMLElement).hasAttribute?.('data-hidden'),
+    rendered: (el) => !(el as HTMLElement).hasAttribute?.('data-hidden'),
+  };
+
+  it('lists rendered elements that need scrolling, marked off-screen, but not hidden ones', () => {
+    document.body.innerHTML = `
+      <button>Price</button>
+      <button data-offscreen data-y="1400">Mileage</button>
+      <button data-hidden>Secret menu</button>`;
+    const ctx = collectContext(document, null, scrollLayout);
+    expect(ctx.elements.map((e) => [e.label, e.offscreen])).toEqual([
+      ['Price', false],
+      ['Mileage', true],
+    ]);
+    expect(formatContextForModel(ctx)).toContain('[2] button "Mileage" (off-screen)');
+  });
+
+  it('keeps on-screen elements first when the list is capped', () => {
+    const offscreen = Array.from({ length: 20 }, (_, i) => `<button data-offscreen data-y="${2000 + i}">far ${i}</button>`).join('');
+    document.body.innerHTML = `${offscreen}<button>on screen</button>`;
+    const ctx = collectContext(document, null, scrollLayout, 5);
+    expect(ctx.elements.map((e) => e.label)).toContain('on screen');
+    expect(ctx.elements).toHaveLength(5);
+  });
+});
