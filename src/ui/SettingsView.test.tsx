@@ -10,7 +10,7 @@ afterEach(cleanup);
 describe('SettingsView', () => {
   it('saves the API key and follow-up seconds', async () => {
     const onSave = vi.fn();
-    render(<SettingsView initial={DEFAULT_SETTINGS} voices={['Google US English']} wakePhrase="Hey Coach" onSave={onSave} onClose={() => {}} />);
+    render(<SettingsView initial={DEFAULT_SETTINGS} voices={['Google US English']} onSave={onSave} onClose={() => {}} />);
     const key = screen.getByLabelText('Gemini API key') as HTMLInputElement;
     expect(key.type).toBe('password');
     await userEvent.type(key, 'abc123');
@@ -21,8 +21,9 @@ describe('SettingsView', () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ geminiApiKey: 'abc123', followUpWindowMs: 15000 }));
   });
 
-  it('notes when the wake word fell back to a stand-in', () => {
-    render(<SettingsView initial={DEFAULT_SETTINGS} voices={[]} wakePhrase="Computer" onSave={() => {}} onClose={() => {}} />);
-    expect(screen.getByText(/using "Computer" instead/)).toBeTruthy();
+  it('asks for only one key (Gemini)', () => {
+    render(<SettingsView initial={DEFAULT_SETTINGS} voices={[]} onSave={() => {}} onClose={() => {}} />);
+    expect(screen.queryByLabelText(/Picovoice/i)).toBeNull();
+    expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1);
   });
 });

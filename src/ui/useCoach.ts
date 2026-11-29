@@ -5,10 +5,10 @@ import { Transcript, type Entry } from '../core/transcript';
 import { createSpeaker } from '../voice/chromeSpeaker';
 import { GeminiReplyProvider } from '../voice/geminiReply';
 import { ensureMicPermission } from '../voice/micPermission';
-import { activeWakePhrase, createWakeWord } from '../voice/porcupineWake';
 import { createVad } from '../voice/sileroVad';
 import { playBeep, playTick } from '../voice/sounds';
 import { createRecognizer } from '../voice/webSpeechRecognizer';
+import { createWakeWord } from '../voice/voskWake';
 
 const INITIAL_VIEW: CoachView = { mode: 'waitingWake', currentCoachLine: '', interimUser: '', error: null };
 
@@ -19,7 +19,6 @@ export function useCoach() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [view, setView] = useState<CoachView>(INITIAL_VIEW);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
-  const [wakePhrase, setWakePhrase] = useState('Hey Coach');
   const [generation, setGeneration] = useState(0); // bump to rebuild the controller (retry / settings saved)
   const controllerRef = useRef<CoachController | null>(null);
 
@@ -41,7 +40,7 @@ export function useCoach() {
         recognizer: createRecognizer(() => getSettings().speechLang),
         speaker: createSpeaker(() => getSettings().ttsVoiceName, () => getSettings().speechLang),
         vad: createVad(),
-        wake: createWakeWord(() => getSettings().picovoiceAccessKey),
+        wake: createWakeWord(),
         beep: playBeep,
         tick: playTick,
         micPermission: ensureMicPermission,
@@ -49,7 +48,6 @@ export function useCoach() {
       controllerRef.current = controller;
       controller.subscribe(setView);
       await controller.start();
-      if (!cancelled) setWakePhrase(activeWakePhrase);
     })().catch((err) => console.error('LiveCoach failed to start', err));
     return () => {
       cancelled = true;
@@ -67,5 +65,5 @@ export function useCoach() {
 
   const retry = useCallback(() => setGeneration((g) => g + 1), []);
 
-  return { view, entries, settings, wakePhrase, controller: controllerRef, save, retry };
+  return { view, entries, settings, controller: controllerRef, save, retry };
 }

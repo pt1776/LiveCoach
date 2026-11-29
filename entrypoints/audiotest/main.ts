@@ -1,10 +1,11 @@
 import { loadSettings } from '@/src/core/settings';
 import { SentenceChunker } from '@/src/core/text';
 import { createSpeaker } from '@/src/voice/chromeSpeaker';
-import { activeWakePhrase, createWakeWord } from '@/src/voice/porcupineWake';
 import { createVad } from '@/src/voice/sileroVad';
 import { playBeep, playTick } from '@/src/voice/sounds';
 import { createRecognizer } from '@/src/voice/webSpeechRecognizer';
+import { createWakeWord } from '@/src/voice/voskWake';
+import { WAKE_PHRASE } from '@/src/voice/wakePhrase';
 
 const logEl = document.getElementById('log')!;
 const log = (msg: string) => {
@@ -23,7 +24,7 @@ const on = (id: string, fn: () => unknown) =>
 
 const settings = await loadSettings();
 const vad = createVad();
-const wake = createWakeWord(() => settings.picovoiceAccessKey);
+const wake = createWakeWord();
 const rec = createRecognizer(() => settings.speechLang);
 const speaker = createSpeaker(() => settings.ttsVoiceName, () => settings.speechLang);
 rec.onPartial((t) => log(`recognizer partial: ${t}`));
@@ -43,8 +44,9 @@ on('vadStart', async () => {
 });
 on('vadStop', () => { vad.stop(); log('VAD stopped'); });
 on('wakeStart', async () => {
-  await wake.start(() => log(`WAKE WORD detected ("${activeWakePhrase}")`));
-  log(`wake word running, say "${activeWakePhrase}"`);
+  log('loading offline wake word model (first time can take a few seconds)…');
+  await wake.start(() => log(`WAKE WORD detected ("${WAKE_PHRASE}")`));
+  log(`wake word running, say "${WAKE_PHRASE}"`);
 });
 on('wakeStop', () => { wake.stop(); log('wake word stopped'); });
 on('recStart', () => { rec.start(); log('recognizer started'); });

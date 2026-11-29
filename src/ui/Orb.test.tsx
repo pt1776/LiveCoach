@@ -18,13 +18,13 @@ const cases: [Mode, string, string][] = [
 describe('Orb', () => {
   it.each(cases)('%s shows color %s and label %s', (mode, color, label) => {
     expect(ORB_STYLE[mode]).toEqual({ color, label });
-    render(<Orb mode={mode} wakePhrase="Hey Coach" />);
+    render(<Orb mode={mode} />);
     expect(screen.getByText(label)).toBeTruthy();
     expect(screen.getByTestId('orb').getAttribute('data-color')).toBe(color);
   });
 
-  it('shows the active wake phrase when it differs', () => {
-    render(<Orb mode="waitingWake" wakePhrase="Computer" />);
-    expect(screen.getByText('Say "Computer"')).toBeTruthy();
+  it('takes no wake phrase prop: the wake word is always "Hey Coach"', () => {
+    render(<Orb mode="waitingWake" />);
+    expect(screen.getByText('Say "Hey Coach"')).toBeTruthy();
   });
 });

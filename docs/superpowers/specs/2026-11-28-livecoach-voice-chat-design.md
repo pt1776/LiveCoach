@@ -3,6 +3,15 @@
 Date: 2026-11-28
 Status: Approved. Amended 2026-11-28 (see Amendment 1).
 
+## Amendment 2 (2026-11-28): Offline Vosk wake word, Gemini key only
+
+Picovoice requires an account with manual trial approval. **The user chose** to replace it with **Vosk** (`vosk-browser`, small English model, Apache-2.0), running fully offline with a grammar limited to "hey coach". The goal is the **fewest API keys: the Gemini key is now the only one.**
+- Model download: ~40 MB, fetched at build time and verified by SHA-256.
+- MV3 workarounds:
+  - The library's blob-URL worker is extracted into an extension file.
+  - Its single eval-based helper is replaced at build time.
+- The "Computer" fallback, the Picovoice key, and the console steps are gone.
+
 ## Amendment 1 (2026-11-28): Chrome voice instead of Gemini Live, for now
 
 The Task 1 check (`docs/gemini-check.md`) found that the user's free Gemini key has **no Live/voice models**. Text works, and `gemini-3.5-flash-lite` replies in ~0.5 s. **The user chose** to use Chrome's built-in voice now and add the natural voice (Gemini Live) later. This overrides the Gemini Live parts below:

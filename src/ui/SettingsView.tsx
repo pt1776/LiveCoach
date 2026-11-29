@@ -4,12 +4,11 @@ import type { Settings } from '../core/settings';
 interface Props {
   initial: Settings;
   voices: string[];
-  wakePhrase: string;
   onSave: (next: Settings) => void;
   onClose: () => void;
 }
 
-export function SettingsView({ initial, voices, wakePhrase, onSave, onClose }: Props) {
+export function SettingsView({ initial, voices, onSave, onClose }: Props) {
   const [s, setS] = useState<Settings>(initial);
   const [secs, setSecs] = useState(String(Math.round(initial.followUpWindowMs / 1000)));
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((prev) => ({ ...prev, [k]: v }));
@@ -32,13 +31,6 @@ export function SettingsView({ initial, voices, wakePhrase, onSave, onClose }: P
       <label htmlFor="geminiKey">Gemini API key</label>
       <input id="geminiKey" type="password" autoComplete="off" value={s.geminiApiKey} onChange={(e) => set('geminiApiKey', e.target.value.trim())} />
       <small>Free at aistudio.google.com/apikey. Stored only in this browser.</small>
-
-      <label htmlFor="picoKey">Picovoice access key</label>
-      <input id="picoKey" type="password" autoComplete="off" value={s.picovoiceAccessKey} onChange={(e) => set('picovoiceAccessKey', e.target.value.trim())} />
-      <small>
-        For the "Hey Coach" wake word. Free at console.picovoice.ai.
-        {wakePhrase !== 'Hey Coach' && ` Couldn't create "Hey Coach", so using "${wakePhrase}" instead.`}
-      </small>
 
       <label htmlFor="model">Gemini model</label>
       <input id="model" value={s.textModel} onChange={(e) => set('textModel', e.target.value.trim())} />

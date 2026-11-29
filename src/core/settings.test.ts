@@ -12,6 +12,7 @@ describe('settings', () => {
     expect(s.speakTypedReplies).toBe(true);
     expect(s.textModel).toBe('gemini-3.5-flash-lite');
     expect(s.speechLang).toBe('en-US');
+    expect(Object.keys(s)).not.toContain('picovoiceAccessKey');
   });
 
   it('saveSettings persists and merges', async () => {

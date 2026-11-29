@@ -61,14 +61,14 @@ function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachE
     case 'wakeWordUnavailable':
       return (
         <div className="banner banner--info">
-          Wake word off: add a Picovoice key in <button className="link" onClick={onOpenSettings}>Settings</button>. Use the 🎤 button to talk.
+          The "Hey Coach" wake word couldn't start. Use the 🎤 button to talk, or <button className="link" onClick={onRetry}>Retry</button>.
         </div>
       );
   }
 }
 
 export default function App() {
-  const { view, entries, settings, wakePhrase, controller, save, retry } = useCoach();
+  const { view, entries, settings, controller, save, retry } = useCoach();
   const [showSettings, setShowSettings] = useState(false);
   const voices = useVoices();
   const muted = view.mode === 'muted';
@@ -86,7 +86,6 @@ export default function App() {
         <SettingsView
           initial={settings}
           voices={voices}
-          wakePhrase={wakePhrase}
           onSave={(next) => {
             void save(next);
             setShowSettings(false);
@@ -96,7 +95,7 @@ export default function App() {
       ) : (
         <>
           <section className="stage">
-            <Orb mode={view.mode} wakePhrase={wakePhrase} />
+            <Orb mode={view.mode} />
             <p className="coach-line">{view.currentCoachLine || ' '}</p>
             <div className="controls">
               <button className={`pill ${muted ? 'pill--on' : ''}`} onClick={() => controller.current?.toggleMute()} aria-pressed={muted}>

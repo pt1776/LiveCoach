@@ -1,6 +1,5 @@
 export interface Settings {
   geminiApiKey: string;
-  picovoiceAccessKey: string;
   textModel: string;
   /** '' means pick the best available English voice automatically. */
   ttsVoiceName: string;
@@ -11,7 +10,6 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   geminiApiKey: '',
-  picovoiceAccessKey: '',
   textModel: 'gemini-3.5-flash-lite',
   ttsVoiceName: '',
   speechLang: 'en-US',

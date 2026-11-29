@@ -7,3 +7,4 @@ node_modules/
 stats.html
 web-ext.config.ts
 public/vad/
+public/vosk/
