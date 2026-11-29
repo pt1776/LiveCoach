@@ -3,6 +3,7 @@ import type { Target } from '../core/replyParser';
 import type { PageContext } from './context';
 import type { FillReply, FromPage, ToPage } from './protocol';
 import { scaledSize } from './screenshotPolicy';
+import { sendToPage } from './sendPolicy';
 
 export interface TabBridge {
   /** null when the page can't be read (chrome:// pages, the Web Store, etc.). */
@@ -16,11 +17,6 @@ export interface TabBridge {
   watchStep(index: number | null, onDone: () => void): Promise<void>;
   stopWatch(): Promise<void>;
 }
-
-const TIMEOUT_MS = 1500;
-
-const withTimeout = <T,>(p: Promise<T>, ms = TIMEOUT_MS): Promise<T> =>
-  Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
 
 async function activeTab() {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -47,21 +43,20 @@ export function createTabBridge(): TabBridge {
     return undefined;
   });
 
-  /** Sends to the content script, injecting it once if the tab was opened before the extension loaded. */
+  /** Sends to the content script in the active tab (see sendToPage for retry rules). */
   async function send<T>(msg: ToPage): Promise<T | null> {
     const tab = await activeTab();
     if (!tab?.id) return null;
-    try {
-      return await withTimeout(browser.tabs.sendMessage(tab.id, msg) as Promise<T>);
-    } catch {
-      try {
-        await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ['content-scripts/content.js'] });
-        return await withTimeout(browser.tabs.sendMessage(tab.id, msg) as Promise<T>);
-      } catch (err) {
-        console.info('[page] no access to this tab', err);
-        return null;
-      }
-    }
+    const tabId = tab.id;
+    const result = await sendToPage<T>(
+      msg,
+      (m) => browser.tabs.sendMessage(tabId, m) as Promise<T>,
+      async () => {
+        await browser.scripting.executeScript({ target: { tabId }, files: ['content-scripts/content.js'] });
+      },
+    );
+    if (result === null) console.info('[page] no answer from this tab for', msg.type);
+    return result;
   }
 
   return {
