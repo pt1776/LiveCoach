@@ -130,3 +130,12 @@ describe('sensitive fields', () => {
     }
   });
 });
+
+describe('clipboard failure reason', () => {
+  it('marks a failed page copy so the panel can copy instead', async () => {
+    document.body.innerHTML = '<div class="cm-editor"><div id="c" contenteditable="true"></div></div>';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => { throw new Error('Document is not focused'); }) }, configurable: true });
+    const r = await insertText(document.getElementById('c')!, 'x', 'insert');
+    expect(r).toMatchObject({ ok: false, method: 'failed', reason: 'clipboard: Document is not focused' });
+  });
+});

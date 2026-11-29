@@ -773,3 +773,133 @@ describe('CoachController v0.2', () => {
     expect(deps.bridge.stopWatch).toHaveBeenCalled();
   });
 });
+
+// ---------- v0.2 review fixes ----------
+describe('CoachController v0.2 review fixes', () => {
+  async function ask(text: string) {
+    askByVoice(text);
+    await flush();
+  }
+  async function reply(...chunks: string[]) {
+    for (const ch of chunks) deps.reply.push(ch);
+    deps.reply.push(null);
+    await flush();
+  }
+  async function sayNext(text: string) {
+    deps.recognizer.final(text);
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
+    await flush();
+  }
+
+  it('an interrupted turn does not go on to watch, fill or ask', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    let releasePoint!: () => void;
+    deps.bridge.point = vi.fn(() => new Promise<boolean>((r) => (releasePoint = () => r(true))));
+    await ask('what should I write here');
+    await reply('<say>Try this.</say><target>3|This line</target><fill mode="insert">Hello.</fill><kind>ui</kind>');
+    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
+    deps.vad.speechStart(); // barge-in while the turn is still pointing
+    releasePoint();
+    await flush();
+    expect(deps.bridge.watchStep).not.toHaveBeenCalled();
+    expect(view.pendingFill).toBeNull();
+    expect(deps.speaker.spoken).not.toContain('Want me to put that in?');
+  });
+
+  it('a slow fill confirmation does not cut off a new question', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I write here');
+    await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
+    let releaseFill!: () => void;
+    deps.bridge.fill = vi.fn(() => new Promise((r) => (releaseFill = () => r({ ok: true, method: 'value' as const }))));
+    c.acceptFill();
+    deps.speaker.finish();
+    await sayNext('and now explain this paragraph');
+    const before = deps.speaker.stop.mock.calls.length;
+    releaseFill();
+    await flush();
+    expect(deps.speaker.spoken).not.toContain("I've put it in.");
+    expect(deps.speaker.stop.mock.calls.length).toBe(before);
+    expect(deps.reply.calls).toHaveLength(2);
+  });
+
+  it('with no field selected, says how to get it in, and the text is in the chat', async () => {
+    await make();
+    await ask('what should I enter');
+    await reply('<say>Use Closed Won.</say><fill>Closed Won</fill>');
+    expect(deps.speaker.spoken.at(-1)).toBe("Click into the field and ask again, and I'll put it in.");
+    expect(deps.transcript.entries().at(-1)).toMatchObject({ role: 'coach', markdown: 'Closed Won' });
+  });
+
+  it('when the page cannot copy, the panel copies and says to paste', async () => {
+    const copy = vi.fn(async () => true);
+    await make({ copyToClipboard: copy });
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    deps.bridge.fillResult = { ok: false, method: 'failed', reason: 'clipboard: Document is not focused' };
+    await ask('what formula goes here');
+    await reply('<say>Use this.</say><show>=SUM(A1:A9)</show><fill>=SUM(A1:A9)</fill>');
+    c.acceptFill();
+    await flush();
+    expect(copy).toHaveBeenCalledWith('=SUM(A1:A9)');
+    expect(deps.speaker.spoken.at(-1)).toBe('I copied it. Press Control V to paste it in.');
+  });
+
+  it('clears an old fill offer when a new reply starts', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I write here');
+    await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
+    expect(view.pendingFill).not.toBeNull();
+    c.talkNow();
+    await sayNext('how do I share this doc');
+    expect(view.pendingFill).toBeNull();
+  });
+
+  it('re-checks the field before filling: text typed since the offer is never replaced without asking', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1', '') });
+    await ask('what should I enter here');
+    await reply('<say>Use Closed Won.</say><fill>Closed Won</fill>');
+    deps.bridge.ctx = pageCtx({ focused: field('lc1', 'Prospecting') }); // the user typed meanwhile
+    c.acceptFill();
+    await flush();
+    expect(deps.bridge.fill).not.toHaveBeenCalled();
+    expect(view.pendingFill).toMatchObject({ replace: true });
+    expect(deps.speaker.spoken.at(-1)).toBe("Want me to replace what's there?");
+  });
+
+  it('pause stops auto-advance and hides the hand', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click it.</say><target>2|Click</target><kind>ui</kind>');
+    deps.bridge.stopWatch.mockClear();
+    deps.bridge.hidePointer.mockClear();
+    c.pause();
+    expect(deps.bridge.stopWatch).toHaveBeenCalled();
+    expect(deps.bridge.hidePointer).toHaveBeenCalled();
+  });
+
+  it('does not auto-advance while the user is mid-sentence', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click it.</say><target>2|Click</target><kind>ui</kind>');
+    deps.speaker.finish();
+    deps.recognizer.final('wait');
+    deps.bridge.stepDone(); // arrives during the pause-detection window
+    await flush();
+    expect(deps.reply.calls).toHaveLength(1);
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
+    await flush();
+    expect(deps.reply.calls).toHaveLength(2);
+    expect(deps.reply.calls[1]!.userText).toBe('wait');
+  });
+
+  it('a pointing-only reply is not an error', async () => {
+    await make();
+    await ask('where is settings');
+    await reply('<target>5|Here</target><kind>ui</kind>');
+    expect(view.error).toBeNull();
+  });
+});

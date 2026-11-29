@@ -49,6 +49,7 @@ export function useCoach() {
         micPermission: ensureMicPermission,
         bridge: (sharedBridge ??= createTabBridge()),
         isMac: /mac/i.test(navigator.platform),
+        copyToClipboard: (text) => navigator.clipboard.writeText(text).then(() => true, () => false),
       });
       controllerRef.current = controller;
       controller.subscribe(setView);

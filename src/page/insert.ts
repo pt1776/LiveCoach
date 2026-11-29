@@ -92,7 +92,8 @@ export async function insertText(field: Element, text: string, mode: 'insert' | 
       await navigator.clipboard.writeText(text);
       return { ok: false, method: 'clipboard', reason: 'editor needs paste' };
     } catch (err) {
-      return { ok: false, method: 'failed', reason: err instanceof Error ? err.message : String(err) };
+      // Usually "Document is not focused" (the user is in the side panel): the panel copies instead.
+      return { ok: false, method: 'failed', reason: `clipboard: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
   if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) return insertIntoTextControl(field, text, mode);

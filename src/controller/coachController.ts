@@ -38,6 +38,8 @@ export interface CoachDeps {
   bridge: TabBridge;
   /** For the paste shortcut wording (⌘V vs Ctrl+V). */
   isMac?: boolean;
+  /** Copies from the side panel (it has focus when the page can't copy). */
+  copyToClipboard?: (text: string) => Promise<boolean>;
 }
 
 interface PendingFill {
@@ -90,6 +92,7 @@ export class CoachController {
   private pendingFill: PendingFill | null = null;
   private autoSteps = 0;
   private deferredStep = false;
+  private turnSeq = 0; // bumps whenever the coach starts a new turn
   private listeners = new Set<(v: CoachView) => void>();
   private followUpTimer: ReturnType<typeof setTimeout> | null = null;
   private finalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -151,6 +154,9 @@ export class CoachController {
   }
 
   pause(): void {
+    this.deferredStep = false;
+    void this.deps.bridge.stopWatch();
+    void this.deps.bridge.hidePointer();
     this.dispatch({ type: 'PAUSE' });
   }
 
@@ -175,7 +181,11 @@ export class CoachController {
     this.pendingFill = null;
     this.fillConsent = true;
     this.setView({ pendingFill: null });
-    void this.doFill(p, (m) => this.sayOnly(m));
+    const seq = this.turnSeq;
+    // Drop the spoken confirmation if the user has moved on to something new meanwhile.
+    void this.doFill(p, (m) => {
+      if (this.turnSeq === seq) this.sayOnly(m);
+    });
   }
 
   declineFill(): void {
@@ -296,6 +306,11 @@ export class CoachController {
 
   private async askCoach(userText: string, speak: boolean, listenAfter: boolean, auto = false): Promise<void> {
     this.stopCoach();
+    this.turnSeq++;
+    if (this.pendingFill) {
+      this.pendingFill = null; // a new reply replaces any old offer
+      this.setView({ pendingFill: null });
+    }
     const turn: Turn = { abort: new AbortController(), streamDone: false, listenAfter };
     this.turn = turn;
     const { transcript, speaker, reply, bridge } = this.deps;
@@ -345,9 +360,15 @@ export class CoachController {
       if (turn.abort.signal.aborted) return;
       emit(chunker.flush());
       const parsed = parser.end();
+      if (said === 0 && parsed.say) {
+        emit(chunker.push(parsed.say + ' '));
+        emit(chunker.flush());
+      }
+      // Field text always lands in the chat too, so "it's in the chat" is true.
       if (parsed.show) transcript.setMarkdown('coach', parsed.show);
-      if (said === 0 && !parsed.show && !parsed.fill) this.setView({ error: 'replyFailed' });
-      await this.handleReply(parsed, ctx, sayInTurn);
+      else if (parsed.fill) transcript.setMarkdown('coach', parsed.fill.text);
+      if (said === 0 && !parsed.show && !parsed.fill && !parsed.target) this.setView({ error: 'replyFailed' });
+      await this.handleReply(parsed, ctx, sayInTurn, turn.abort.signal);
       if (turn.abort.signal.aborted) return;
     } catch (err) {
       if (turn.abort.signal.aborted) return;
@@ -371,9 +392,10 @@ export class CoachController {
 
   // ---------- v0.2: acting on the reply ----------
 
-  private async handleReply(reply: Reply, ctx: PageContext | null, sayInTurn: (text: string) => void): Promise<void> {
+  private async handleReply(reply: Reply, ctx: PageContext | null, sayInTurn: (text: string) => void, signal: AbortSignal): Promise<void> {
     const { bridge } = this.deps;
     if (reply.target) await bridge.point(reply.target);
+    if (signal.aborted) return; // interrupted: do nothing more for this reply
     if (reply.done) {
       this.autoSteps = 0;
       void bridge.hidePointer();
@@ -382,34 +404,60 @@ export class CoachController {
       // UI tasks advance on their own once the user does the step; content help waits to be asked.
       const index = reply.target.kind === 'element' ? reply.target.index : null;
       await bridge.watchStep(index, () => this.onStepDone());
+      if (signal.aborted) return;
     }
-    if (reply.fill) await this.offerFill(reply.fill, ctx, sayInTurn);
+    if (reply.fill) await this.offerFill(reply.fill, ctx, sayInTurn, signal);
   }
 
   /** Ask once per session; after a "yes", fill automatically, but always ask before replacing existing text. */
-  private async offerFill(fill: { text: string; mode: 'insert' | 'replace' }, ctx: PageContext | null, sayInTurn: (text: string) => void): Promise<void> {
+  private async offerFill(
+    fill: { text: string; mode: 'insert' | 'replace' },
+    ctx: PageContext | null,
+    sayInTurn: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
     const fieldId = ctx?.focused?.id;
-    if (!fieldId) return; // nowhere to put it: it stays in the chat
+    if (!fieldId) {
+      sayInTurn("Click into the field and ask again, and I'll put it in.");
+      return;
+    }
     const now = await this.deps.bridge.context();
+    if (signal.aborted) return;
     if (now?.focused?.id !== fieldId) return; // the user moved on: don't type into a different field
     const replace = fill.mode === 'replace' && now.focused.value.trim() !== '';
     const p: PendingFill = { text: fill.text, mode: fill.mode, fieldId, replace };
     if (this.fillConsent && !replace) {
-      await this.doFill(p, sayInTurn);
+      await this.doFill(p, sayInTurn, signal);
       return;
     }
-    this.pendingFill = p;
-    this.setView({ pendingFill: { text: p.text, replace } });
-    sayInTurn(replace ? "Want me to replace what's there?" : 'Want me to put that in?');
+    this.askToFill(p, sayInTurn);
   }
 
-  private async doFill(p: PendingFill, say: (text: string) => void): Promise<void> {
-    const r = await this.deps.bridge.fill(p.fieldId, p.text, p.mode);
+  private askToFill(p: PendingFill, say: (text: string) => void): void {
+    this.pendingFill = p;
+    this.setView({ pendingFill: { text: p.text, replace: p.replace } });
+    say(p.replace ? "Want me to replace what's there?" : 'Want me to put that in?');
+  }
+
+  private async doFill(p: PendingFill, say: (text: string) => void, signal?: AbortSignal): Promise<void> {
+    const { bridge } = this.deps;
+    // Re-check right before typing: the user may have typed into the field since the offer.
+    const now = await bridge.context();
+    if (signal?.aborted) return;
+    if (now?.focused && now.focused.id === p.fieldId && p.mode === 'replace' && !p.replace && now.focused.value.trim() !== '') {
+      this.askToFill({ ...p, replace: true }, say);
+      return;
+    }
+    const r = await bridge.fill(p.fieldId, p.text, p.mode);
+    if (signal?.aborted) return;
+    const paste = `I copied it. Press ${this.deps.isMac ? 'Command' : 'Control'} V to paste it in.`;
     if (r.ok) {
       this.setView({ canUndoFill: true });
       say("I've put it in.");
     } else if (r.method === 'clipboard') {
-      say(`I copied it. Press ${this.deps.isMac ? 'Command' : 'Control'} V to paste it in.`);
+      say(paste);
+    } else if (r.reason?.startsWith('clipboard') && this.deps.copyToClipboard && (await this.deps.copyToClipboard(p.text))) {
+      say(paste); // the page couldn't copy (it wasn't focused), the panel could
     } else {
       say("I couldn't put it in. It's in the chat.");
     }
@@ -418,6 +466,7 @@ export class CoachController {
   /** A short spoken reply outside a model turn (fill confirmations). */
   private sayOnly(text: string): void {
     this.stopCoach();
+    this.turnSeq++;
     this.turn = { abort: new AbortController(), streamDone: true, listenAfter: this.state.mode !== 'waitingWake' && this.state.mode !== 'autoPaused' };
     this.deps.transcript.addFinal('coach', 'voice', text);
     this.setView({ currentCoachLine: text });
@@ -449,7 +498,7 @@ export class CoachController {
 
   private canAutoAdvanceNow(): boolean {
     const { mode, userSpeaking } = this.state;
-    return !this.turn && !this.speakerBusy && !userSpeaking && (mode === 'listening' || mode === 'waitingWake');
+    return !this.turn && !this.speakerBusy && !userSpeaking && !this.pendingFinal && (mode === 'listening' || mode === 'waitingWake');
   }
 
   private runAutoStep(): void {
