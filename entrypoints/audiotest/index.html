@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>LiveCoach – Audio test</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; max-width: 760px; margin: 30px auto; padding: 0 20px; }
+      section { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+      button { margin: 2px 6px 2px 0; }
+      #log { background: #111; color: #9f9; height: 260px; overflow: auto; padding: 8px; font: 12px monospace; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <h1>LiveCoach audio test</h1>
+    <section>
+      <b>Speech detection (VAD)</b><br />
+      <button id="vadStart">Start</button><button id="vadStop">Stop</button>
+      <label><input type="checkbox" id="bargeIn" /> barge-in sensitivity (as while the coach speaks)</label>
+    </section>
+    <section>
+      <b>Wake word</b> (uses the Picovoice key from Settings)<br />
+      <button id="wakeStart">Start</button><button id="wakeStop">Stop</button>
+    </section>
+    <section>
+      <b>Speech recognition</b><br />
+      <button id="recStart">Start</button><button id="recStop">Stop</button>
+    </section>
+    <section>
+      <b>Speech output and sounds</b><br />
+      <button id="speak">Speak sample paragraph</button><button id="hush">Stop speaking</button>
+      <button id="beep">Beep</button><button id="tick">Tick</button>
+    </section>
+    <div id="log"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

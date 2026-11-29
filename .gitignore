@@ -6,3 +6,4 @@ node_modules/
 *.log
 stats.html
 web-ext.config.ts
+public/vad/

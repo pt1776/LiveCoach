@@ -12,10 +12,17 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
-    "postinstall": "wxt prepare"
+    "postinstall": "wxt prepare",
+    "copy-assets": "node scripts/copy-assets.mjs",
+    "predev": "npm run copy-assets",
+    "prebuild": "npm run copy-assets",
+    "test": "vitest run"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@picovoice/porcupine-web": "^4.0.1",
+    "@picovoice/web-voice-processor": "^4.0.10",
+    "@ricky0123/vad-web": "^0.0.31",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },
