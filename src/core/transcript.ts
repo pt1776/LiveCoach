@@ -6,6 +6,8 @@ export interface Entry {
   source: Source;
   text: string;
   final: boolean;
+  /** v0.2: detail shown in the chat (math, code, drafts), not spoken. */
+  markdown?: string;
 }
 export interface HistoryTurn {
   role: 'user' | 'model';
@@ -31,6 +33,14 @@ export class Transcript {
     this.emit();
   }
 
+  /** Attaches chat-only detail to the open entry of that role (opening an empty one if needed). */
+  setMarkdown(role: Role, markdown: string): void {
+    if (!this.openEntry(role)) this.list = [...this.list, { id: crypto.randomUUID(), role, source: 'text', text: '', final: false }];
+    const open = this.openEntry(role)!;
+    this.replace(open.id, { ...open, markdown });
+    this.emit();
+  }
+
   finalize(role: Role): void {
     const open = this.openEntry(role);
     if (!open) return;
@@ -45,9 +55,10 @@ export class Transcript {
 
   toHistory(maxEntries = 20): HistoryTurn[] {
     return this.list
-      .filter((e) => e.final && e.text.trim() !== '')
+      .map((e) => ({ e, text: [e.text.trim(), e.markdown?.trim()].filter(Boolean).join('\n') }))
+      .filter(({ e, text }) => e.final && text !== '')
       .slice(-maxEntries)
-      .map((e) => ({ role: e.role === 'coach' ? 'model' : 'user', text: e.text }));
+      .map(({ e, text }) => ({ role: e.role === 'coach' ? 'model' : 'user', text }));
   }
 
   subscribe(fn: () => void): () => void {

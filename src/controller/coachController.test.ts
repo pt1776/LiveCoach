@@ -3,6 +3,9 @@ import { DEFAULT_SETTINGS, type Settings } from '../core/settings';
 import { Transcript } from '../core/transcript';
 import type { HistoryTurn } from '../core/transcript';
 import type { Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
+import type { PageContext } from '../page/context';
+import type { FillReply } from '../page/protocol';
+import type { TabBridge } from '../page/tabBridge';
 import { BARGE_IN_GRACE_MS, CoachController, FINAL_DEBOUNCE_MS, type CoachDeps, type CoachView } from './coachController';
 
 // ---------- fakes ----------
@@ -59,10 +62,10 @@ class FakeWake implements WakeWord {
 
 /** A reply stream the test drives chunk by chunk. */
 class FakeReply implements ReplyProvider {
-  calls: { history: HistoryTurn[]; userText: string; signal: AbortSignal }[] = [];
+  calls: Parameters<ReplyProvider['stream']>[0][] = [];
   private queue: (string | Error | null)[] = [];
   private wakeUp?: () => void;
-  stream = vi.fn((o: { systemPrompt: string; history: HistoryTurn[]; userText: string; signal: AbortSignal }) => {
+  stream = vi.fn((o: Parameters<ReplyProvider['stream']>[0]) => {
     this.calls.push(o);
     const self = this;
     return (async function* () {
@@ -78,11 +81,34 @@ class FakeReply implements ReplyProvider {
   push(item: string | Error | null) { this.queue.push(item); const w = this.wakeUp; this.wakeUp = undefined; w?.(); }
 }
 
+const pageCtx = (over: Partial<PageContext> = {}): PageContext => ({
+  title: 'Shop', url: 'https://shop.example', selection: '', hover: null, focused: null,
+  elements: Array.from({ length: 20 }, (_, i) => ({ index: i + 1, role: 'button', label: `b${i}`, rect: { x: 0, y: 0, w: 1, h: 1 } })),
+  canvasHeavy: false, viewport: { w: 1280, h: 720 }, ...over,
+});
+const field = (id = 'lc1', value = '') => ({ id, label: 'Essay', placeholder: '', value, kind: 'textarea' as const, nearbyText: '' });
+
+/** The page as the controller sees it. */
+class FakeBridge implements TabBridge {
+  ctx: PageContext | null = pageCtx();
+  fillResult: FillReply = { ok: true, method: 'value' };
+  private stepCb?: () => void;
+  context = vi.fn(async () => this.ctx);
+  screenshot = vi.fn(async () => 'SHOT');
+  point = vi.fn(async () => true);
+  hidePointer = vi.fn(async () => {});
+  fill = vi.fn(async () => this.fillResult);
+  undoFill = vi.fn(async () => {});
+  watchStep = vi.fn(async (_i: number | null, cb: () => void) => { this.stepCb = cb; });
+  stopWatch = vi.fn(async () => {});
+  stepDone() { const cb = this.stepCb; this.stepCb = undefined; cb?.(); }
+}
+
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
 // ---------- setup ----------
 let settings: Settings;
-let deps: CoachDeps & { recognizer: FakeRecognizer; speaker: FakeSpeaker; vad: FakeVad; wake: FakeWake; reply: FakeReply };
+let deps: CoachDeps & { recognizer: FakeRecognizer; speaker: FakeSpeaker; vad: FakeVad; wake: FakeWake; reply: FakeReply; bridge: FakeBridge };
 let c: CoachController;
 let view: CoachView;
 
@@ -98,6 +124,8 @@ async function make(overrides: Partial<CoachDeps> = {}) {
     beep: vi.fn(async () => {}),
     tick: vi.fn(async () => {}),
     micPermission: vi.fn(async () => true),
+    bridge: new FakeBridge(),
+    isMac: false,
     ...overrides,
   } as typeof deps;
   c = new CoachController(deps);
@@ -530,5 +558,218 @@ describe('CoachController', () => {
     deps.speaker.fail(new Error('wasm blocked'));
     expect(view.error).toBe('voiceFallback');
     expect(view.errorDetail).toBe('wasm blocked');
+  });
+});
+
+// ---------- v0.2: page awareness ----------
+describe('CoachController v0.2', () => {
+  /** Ask by voice and let the bridge calls resolve. */
+  async function ask(text: string) {
+    askByVoice(text);
+    await flush();
+  }
+  async function reply(...chunks: string[]) {
+    for (const ch of chunks) deps.reply.push(ch);
+    deps.reply.push(null);
+    await flush();
+  }
+  async function sayNext(text: string) {
+    deps.recognizer.final(text);
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
+    await flush();
+  }
+
+  it('sends page context and a screenshot for "click this", text only for a general question', async () => {
+    await make();
+    await ask('what should I click here');
+    expect(deps.reply.calls[0]!.userContext).toMatchObject({ imageJpegBase64: 'SHOT' });
+    expect(deps.reply.calls[0]!.userContext!.text).toContain('[1] button "b0"');
+    await reply('<say>Ok.</say>');
+    deps.speaker.finish();
+    await sayNext('what does photosynthesis mean');
+    expect(deps.reply.calls[1]!.userContext!.imageJpegBase64).toBeUndefined();
+  });
+
+  it('still answers when the page cannot be read, and says so', async () => {
+    await make();
+    deps.bridge.ctx = null;
+    await ask('what is on my screen');
+    expect(view.pageAccess).toBe('none');
+    expect(deps.reply.calls[0]!.userContext).toMatchObject({ imageJpegBase64: 'SHOT' });
+    await reply('<say>Hello.</say>');
+    expect(deps.speaker.spoken).toEqual(['Hello.']);
+  });
+
+  it('speaks only <say>, stores <show> as chat markdown, and never speaks tags', async () => {
+    await make();
+    await ask('next line please');
+    await reply("<say>Here's how I'd write the next line. Subtract five.</say>", '<show>$$2x = 10$$</show><kind>content</kind>');
+    expect(deps.speaker.spoken).toEqual(["Here's how I'd write the next line.", 'Subtract five.']);
+    const coach = deps.transcript.entries().at(-1)!;
+    expect(coach).toMatchObject({ role: 'coach', markdown: '$$2x = 10$$', final: true });
+  });
+
+  it('points at the target', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click Create new listing.</say><target>12|Click here</target><kind>ui</kind>');
+    expect(deps.bridge.point).toHaveBeenCalledWith({ kind: 'element', index: 12, caption: 'Click here' });
+  });
+
+  it('auto-advances a ui task after the step is done', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click Create new listing.</say><target>12|Click here</target><kind>ui</kind>');
+    expect(deps.bridge.watchStep).toHaveBeenCalledWith(12, expect.any(Function));
+    deps.speaker.finish();
+    deps.bridge.stepDone();
+    await flush();
+    expect(deps.reply.calls[1]!.userText).toBe("I did that. What's next?");
+    expect(deps.transcript.entries().some((e) => e.role === 'user' && e.text.startsWith('I did that'))).toBe(false);
+  });
+
+  it('does not watch or auto-advance content help', async () => {
+    await make();
+    await ask('explain this');
+    await reply('<say>This means x.</say><target>point:400,300|This line</target><kind>content</kind>');
+    expect(deps.bridge.watchStep).not.toHaveBeenCalled();
+  });
+
+  it('stops auto-advancing after 8 steps', async () => {
+    await make();
+    await ask('how do I sell this');
+    for (let i = 0; i < 10; i++) {
+      await reply('<say>Next.</say><target>3|Click</target><kind>ui</kind>');
+      deps.speaker.finish();
+      deps.bridge.stepDone();
+      await flush();
+    }
+    expect(deps.reply.calls).toHaveLength(9); // the question + 8 automatic steps
+  });
+
+  it('done hides the hand and stops watching', async () => {
+    await make();
+    await ask('how do I sell this');
+    deps.bridge.hidePointer.mockClear();
+    deps.bridge.stopWatch.mockClear();
+    await reply('<say>All set, it is listed.</say><kind>ui</kind><done/>');
+    expect(deps.bridge.hidePointer).toHaveBeenCalled();
+    expect(deps.bridge.stopWatch).toHaveBeenCalled();
+  });
+
+  it('defers a step-done while the coach is still talking, and drops it if the user speaks first', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click Create new listing.</say><target>12|Click here</target><kind>ui</kind>');
+    deps.bridge.stepDone(); // speaker still busy
+    await flush();
+    expect(deps.reply.calls).toHaveLength(1);
+    deps.speaker.finish();
+    await flush();
+    expect(deps.reply.calls).toHaveLength(2);
+
+    await reply('<say>Now add photos.</say><target>4|Click</target><kind>ui</kind>');
+    deps.bridge.stepDone();
+    await flush();
+    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
+    deps.vad.speechStart(); // the user talks over it
+    deps.speaker.finish();
+    await flush();
+    expect(deps.reply.calls).toHaveLength(2);
+  });
+
+  it('asks before the first fill, fills on a spoken "yes" (not sent to Gemini), then fills automatically', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I write here');
+    await reply('<say>Try this opening.</say><show>It was a dark night.</show><fill mode="insert">It was a dark night.</fill><kind>content</kind>');
+    expect(view.pendingFill).toMatchObject({ text: 'It was a dark night.' });
+    expect(deps.speaker.spoken.at(-1)).toBe('Want me to put that in?');
+    expect(deps.bridge.fill).not.toHaveBeenCalled();
+    deps.speaker.finish();
+    await sayNext('yes');
+    expect(deps.bridge.fill).toHaveBeenCalledWith('lc1', 'It was a dark night.', 'insert');
+    expect(deps.reply.calls).toHaveLength(1);
+    expect(view.pendingFill).toBeNull();
+    expect(view.canUndoFill).toBe(true);
+
+    deps.speaker.finish();
+    await sayNext('and the next sentence');
+    await reply('<say>Continue with this.</say><fill mode="insert">The wind howled.</fill><kind>content</kind>');
+    expect(deps.bridge.fill).toHaveBeenLastCalledWith('lc1', 'The wind howled.', 'insert');
+    c.undoFill();
+    expect(deps.bridge.undoFill).toHaveBeenCalled();
+  });
+
+  it('asks before replacing a filled field even after consent', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I enter here');
+    await reply('<say>Use Closed Won.</say><fill>Closed Won</fill>');
+    c.acceptFill();
+    await flush();
+    deps.speaker.finish();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1', 'Prospecting') });
+    await sayNext('and this one');
+    deps.bridge.fill.mockClear();
+    await reply('<say>Use Negotiation.</say><fill>Negotiation</fill>');
+    expect(deps.bridge.fill).not.toHaveBeenCalled();
+    expect(view.pendingFill).toMatchObject({ text: 'Negotiation', replace: true });
+    expect(deps.speaker.spoken.at(-1)).toBe("Want me to replace what's there?");
+  });
+
+  it('"no" declines; an unrelated reply drops the offer and goes to Gemini', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I write here');
+    await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
+    deps.speaker.finish();
+    await sayNext('no');
+    expect(view.pendingFill).toBeNull();
+    expect(deps.bridge.fill).not.toHaveBeenCalled();
+    expect(deps.reply.calls).toHaveLength(1);
+
+    deps.speaker.finish();
+    await sayNext('what should I write here');
+    await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
+    deps.speaker.finish();
+    await sayNext('actually what does this word mean');
+    expect(view.pendingFill).toBeNull();
+    expect(deps.reply.calls).toHaveLength(3);
+  });
+
+  it('does not fill if the user moved to another field', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    await ask('what should I write here');
+    deps.bridge.ctx = pageCtx({ focused: field('lc2') });
+    await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
+    expect(view.pendingFill).toBeNull();
+    c.acceptFill();
+    await flush();
+    expect(deps.bridge.fill).not.toHaveBeenCalled();
+  });
+
+  it('tells the user to paste when the editor needs the clipboard', async () => {
+    await make();
+    deps.bridge.ctx = pageCtx({ focused: field('lc1') });
+    deps.bridge.fillResult = { ok: false, method: 'clipboard', reason: 'editor needs paste' };
+    await ask('what formula goes here');
+    await reply("<say>Here's how I'd write it.</say><show>=SUM(A1:A9)</show><fill>=SUM(A1:A9)</fill>");
+    c.acceptFill();
+    await flush();
+    expect(deps.speaker.spoken.at(-1)).toBe('I copied it. Press Control V to paste it in.');
+  });
+
+  it('a new question hides the hand and stops watching', async () => {
+    await make();
+    await ask('how do I sell this');
+    await reply('<say>Click it.</say><target>2|Click</target><kind>ui</kind>');
+    deps.speaker.finish();
+    deps.bridge.hidePointer.mockClear();
+    deps.bridge.stopWatch.mockClear();
+    await sayNext('wait, what is this page');
+    expect(deps.bridge.hidePointer).toHaveBeenCalled();
+    expect(deps.bridge.stopWatch).toHaveBeenCalled();
   });
 });

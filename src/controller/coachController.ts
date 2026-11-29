@@ -1,10 +1,20 @@
+import { isAffirmative, isNegative } from '../core/affirm';
 import { INITIAL, transition, type Effect, type ListenEvent, type MachineState, type Mode } from '../core/listeningMachine';
+import { ReplyStreamParser, type Reply } from '../core/replyParser';
 import type { Settings } from '../core/settings';
 import { buildSystemPrompt } from '../core/systemPrompt';
 import { SentenceChunker, stripMarkdown } from '../core/text';
 import type { Transcript } from '../core/transcript';
+import { formatContextForModel, type PageContext } from '../page/context';
+import { shouldSendScreenshot } from '../page/screenshotPolicy';
+import type { TabBridge } from '../page/tabBridge';
 import { classifyReplyError, type ReplyErrorKind } from '../voice/replyErrors';
 import type { PlaySound, Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
+
+/** UI tasks auto-advance at most this many steps in a row without the user asking. */
+export const MAX_AUTO_STEPS = 8;
+/** What the coach is told after the user completes a pointed step. Not shown in the chat. */
+export const AUTO_STEP_PROMPT = "I did that. What's next?";
 
 /** Wait this long after Chrome's last final segment before answering, so short pauses don't cut the user off. */
 export const FINAL_DEBOUNCE_MS = 800;
@@ -24,6 +34,17 @@ export interface CoachDeps {
   beep: PlaySound;
   tick: PlaySound;
   micPermission: () => Promise<boolean>;
+  /** v0.2: the active tab (context, screenshot, pointer, fill, step watching). */
+  bridge: TabBridge;
+  /** For the paste shortcut wording (⌘V vs Ctrl+V). */
+  isMac?: boolean;
+}
+
+interface PendingFill {
+  text: string;
+  mode: 'insert' | 'replace';
+  fieldId: string;
+  replace: boolean;
 }
 
 export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'wakeWordUnavailable' | 'voiceEngineFailed' | 'voiceFallback' | null;
@@ -36,6 +57,11 @@ export interface CoachView {
   error: CoachError;
   /** Technical detail for errors the user can't act on directly. */
   errorDetail?: string;
+  /** v0.2: text waiting for "Want me to put that in?". */
+  pendingFill: { text: string; replace: boolean } | null;
+  canUndoFill: boolean;
+  /** 'none' on pages the extension can't read (chrome:// pages, the Web Store). */
+  pageAccess: 'ok' | 'none';
 }
 
 /** Errors that a new turn clears. Mic, engine and wake-word problems stay until fixed. */
@@ -51,7 +77,19 @@ interface Turn {
 /** Runs the listening state machine's effects against the voice adapters. */
 export class CoachController {
   private state: MachineState = INITIAL;
-  private view: CoachView = { mode: INITIAL.mode, currentCoachLine: '', interimUser: '', error: null };
+  private view: CoachView = {
+    mode: INITIAL.mode,
+    currentCoachLine: '',
+    interimUser: '',
+    error: null,
+    pendingFill: null,
+    canUndoFill: false,
+    pageAccess: 'ok',
+  };
+  private fillConsent = false; // one "yes" per panel session
+  private pendingFill: PendingFill | null = null;
+  private autoSteps = 0;
+  private deferredStep = false;
   private listeners = new Set<(v: CoachView) => void>();
   private followUpTimer: ReturnType<typeof setTimeout> | null = null;
   private finalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,6 +102,7 @@ export class CoachController {
   private readonly vadCallbacks = {
     onSpeechStart: () => {
       if (this.state.mode === 'coachSpeaking' && Date.now() - this.coachSpeakSince < BARGE_IN_GRACE_MS) return;
+      this.deferredStep = false; // the user is talking: don't auto-advance over them
       this.dispatch({ type: 'SPEECH_START' });
     },
     onSpeechEnd: () => this.dispatch({ type: 'SPEECH_END' }),
@@ -124,8 +163,31 @@ export class CoachController {
     if (!clean) return;
     this.clearTransientError();
     this.deps.transcript.addFinal('user', 'text', clean);
+    if (this.answerPendingFill(clean)) return;
     const idle = this.state.mode === 'waitingWake' || this.state.mode === 'autoPaused';
     await this.askCoach(clean, this.deps.getSettings().speakTypedReplies, !idle);
+  }
+
+  /** "Yes" to "Want me to put that in?" (button or voice). Also grants auto-fill for the session. */
+  acceptFill(): void {
+    const p = this.pendingFill;
+    if (!p) return;
+    this.pendingFill = null;
+    this.fillConsent = true;
+    this.setView({ pendingFill: null });
+    void this.doFill(p, (m) => this.sayOnly(m));
+  }
+
+  declineFill(): void {
+    if (!this.pendingFill) return;
+    this.pendingFill = null;
+    this.setView({ pendingFill: null });
+    this.sayOnly('Okay.');
+  }
+
+  undoFill(): void {
+    void this.deps.bridge.undoFill();
+    this.setView({ canUndoFill: false });
   }
 
   subscribe(fn: (v: CoachView) => void): () => void {
@@ -135,6 +197,8 @@ export class CoachController {
   }
 
   dispose(): void {
+    void this.deps.bridge.hidePointer();
+    void this.deps.bridge.stopWatch();
     this.stopCoach();
     this.clearFollowUpTimer();
     this.clearPendingFinal();
@@ -230,17 +294,35 @@ export class CoachController {
 
   // ---------- coach turns ----------
 
-  private async askCoach(userText: string, speak: boolean, listenAfter: boolean): Promise<void> {
+  private async askCoach(userText: string, speak: boolean, listenAfter: boolean, auto = false): Promise<void> {
     this.stopCoach();
     const turn: Turn = { abort: new AbortController(), streamDone: false, listenAfter };
     this.turn = turn;
-    const { transcript, speaker, reply } = this.deps;
+    const { transcript, speaker, reply, bridge } = this.deps;
     const source = speak ? 'voice' : 'text';
+
+    if (!auto) {
+      // A new question from the user ends any pointed step in progress.
+      this.autoSteps = 0;
+      this.deferredStep = false;
+      void bridge.hidePointer();
+      void bridge.stopWatch();
+    }
 
     const history = transcript.toHistory();
     const last = history[history.length - 1];
     if (last && last.role === 'user' && last.text === userText) history.pop();
 
+    // What's on screen: page details always (cheap), a screenshot only when the question needs eyes.
+    const ctx = await bridge.context();
+    if (turn.abort.signal.aborted) return;
+    this.setView({ pageAccess: ctx ? 'ok' : 'none' });
+    const shot = shouldSendScreenshot(userText, ctx) ? await bridge.screenshot() : null;
+    if (turn.abort.signal.aborted) return;
+    const userContext =
+      ctx || shot ? { text: ctx ? formatContextForModel(ctx) : '(Page details are not available on this page.)', ...(shot ? { imageJpegBase64: shot } : {}) } : undefined;
+
+    const parser = new ReplyStreamParser();
     const chunker = new SentenceChunker();
     let said = 0;
     const emit = (sentences: string[]) => {
@@ -253,15 +335,20 @@ export class CoachController {
         if (speak) speaker.speak(sentence);
       }
     };
+    const sayInTurn = (text: string) => emit([text]);
 
     try {
-      for await (const chunk of reply.stream({ systemPrompt: buildSystemPrompt(), history, userText, signal: turn.abort.signal })) {
+      for await (const chunk of reply.stream({ systemPrompt: buildSystemPrompt(), history, userText, signal: turn.abort.signal, userContext })) {
         if (turn.abort.signal.aborted) return;
-        emit(chunker.push(chunk));
+        emit(chunker.push(parser.push(chunk)));
       }
       if (turn.abort.signal.aborted) return;
       emit(chunker.flush());
-      if (said === 0) this.setView({ error: 'replyFailed' });
+      const parsed = parser.end();
+      if (parsed.show) transcript.setMarkdown('coach', parsed.show);
+      if (said === 0 && !parsed.show && !parsed.fill) this.setView({ error: 'replyFailed' });
+      await this.handleReply(parsed, ctx, sayInTurn);
+      if (turn.abort.signal.aborted) return;
     } catch (err) {
       if (turn.abort.signal.aborted) return;
       emit(chunker.flush());
@@ -279,6 +366,96 @@ export class CoachController {
     if (!turn || !turn.streamDone || this.speakerBusy) return;
     this.turn = null;
     this.dispatch({ type: 'COACH_TURN_DONE', listen: turn.listenAfter });
+    if (this.deferredStep && this.canAutoAdvanceNow()) this.runAutoStep();
+  }
+
+  // ---------- v0.2: acting on the reply ----------
+
+  private async handleReply(reply: Reply, ctx: PageContext | null, sayInTurn: (text: string) => void): Promise<void> {
+    const { bridge } = this.deps;
+    if (reply.target) await bridge.point(reply.target);
+    if (reply.done) {
+      this.autoSteps = 0;
+      void bridge.hidePointer();
+      void bridge.stopWatch();
+    } else if (reply.kind === 'ui' && reply.target) {
+      // UI tasks advance on their own once the user does the step; content help waits to be asked.
+      const index = reply.target.kind === 'element' ? reply.target.index : null;
+      await bridge.watchStep(index, () => this.onStepDone());
+    }
+    if (reply.fill) await this.offerFill(reply.fill, ctx, sayInTurn);
+  }
+
+  /** Ask once per session; after a "yes", fill automatically, but always ask before replacing existing text. */
+  private async offerFill(fill: { text: string; mode: 'insert' | 'replace' }, ctx: PageContext | null, sayInTurn: (text: string) => void): Promise<void> {
+    const fieldId = ctx?.focused?.id;
+    if (!fieldId) return; // nowhere to put it: it stays in the chat
+    const now = await this.deps.bridge.context();
+    if (now?.focused?.id !== fieldId) return; // the user moved on: don't type into a different field
+    const replace = fill.mode === 'replace' && now.focused.value.trim() !== '';
+    const p: PendingFill = { text: fill.text, mode: fill.mode, fieldId, replace };
+    if (this.fillConsent && !replace) {
+      await this.doFill(p, sayInTurn);
+      return;
+    }
+    this.pendingFill = p;
+    this.setView({ pendingFill: { text: p.text, replace } });
+    sayInTurn(replace ? "Want me to replace what's there?" : 'Want me to put that in?');
+  }
+
+  private async doFill(p: PendingFill, say: (text: string) => void): Promise<void> {
+    const r = await this.deps.bridge.fill(p.fieldId, p.text, p.mode);
+    if (r.ok) {
+      this.setView({ canUndoFill: true });
+      say("I've put it in.");
+    } else if (r.method === 'clipboard') {
+      say(`I copied it. Press ${this.deps.isMac ? 'Command' : 'Control'} V to paste it in.`);
+    } else {
+      say("I couldn't put it in. It's in the chat.");
+    }
+  }
+
+  /** A short spoken reply outside a model turn (fill confirmations). */
+  private sayOnly(text: string): void {
+    this.stopCoach();
+    this.turn = { abort: new AbortController(), streamDone: true, listenAfter: this.state.mode !== 'waitingWake' && this.state.mode !== 'autoPaused' };
+    this.deps.transcript.addFinal('coach', 'voice', text);
+    this.setView({ currentCoachLine: text });
+    this.deps.speaker.speak(text);
+    this.maybeTurnDone();
+  }
+
+  /** Handles a reply to "Want me to put that in?". Returns true if the text was that answer. */
+  private answerPendingFill(text: string): boolean {
+    if (!this.pendingFill) return false;
+    if (isAffirmative(text)) {
+      this.acceptFill();
+      return true;
+    }
+    if (isNegative(text)) {
+      this.declineFill();
+      return true;
+    }
+    this.pendingFill = null; // they asked something else instead
+    this.setView({ pendingFill: null });
+    return false;
+  }
+
+  private onStepDone(): void {
+    if (this.autoSteps >= MAX_AUTO_STEPS) return;
+    if (this.canAutoAdvanceNow()) this.runAutoStep();
+    else this.deferredStep = true; // wait until the coach stops talking; dropped if the user speaks first
+  }
+
+  private canAutoAdvanceNow(): boolean {
+    const { mode, userSpeaking } = this.state;
+    return !this.turn && !this.speakerBusy && !userSpeaking && (mode === 'listening' || mode === 'waitingWake');
+  }
+
+  private runAutoStep(): void {
+    this.deferredStep = false;
+    this.autoSteps++;
+    void this.askCoach(AUTO_STEP_PROMPT, true, true, true);
   }
 
   private stopCoach(): void {
@@ -315,7 +492,9 @@ export class CoachController {
       this.pendingFinal = '';
       this.setView({ interimUser: '' });
       if (!text || this.state.mode !== 'listening') return;
+      this.deferredStep = false;
       this.deps.transcript.addFinal('user', 'voice', text);
+      if (this.answerPendingFill(text)) return;
       this.dispatch({ type: 'USER_FINAL', text });
     }, FINAL_DEBOUNCE_MS);
   }

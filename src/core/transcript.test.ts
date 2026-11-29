@@ -51,3 +51,31 @@ describe('Transcript', () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Transcript markdown', () => {
+  it('setMarkdown attaches chat detail to the open coach entry, creating one if needed', () => {
+    const t = new Transcript();
+    t.appendPartial('coach', 'voice', "Here's how I'd write the next line.");
+    t.setMarkdown('coach', '$$2x = 10$$');
+    expect(t.entries()[0]).toMatchObject({ text: "Here's how I'd write the next line.", markdown: '$$2x = 10$$', final: false });
+    t.finalize('coach');
+    t.setMarkdown('coach', '```js\nx\n```');
+    expect(t.entries()).toHaveLength(2);
+    expect(t.entries()[1]).toMatchObject({ role: 'coach', text: '', markdown: '```js\nx\n```' });
+  });
+});
+
+describe('Transcript history includes chat detail', () => {
+  it('sends coach markdown to the model with the spoken text', () => {
+    const t = new Transcript();
+    t.appendPartial('coach', 'voice', 'Next line:');
+    t.setMarkdown('coach', '$$x = 5$$');
+    t.finalize('coach');
+    t.setMarkdown('coach', 'only detail');
+    t.finalize('coach');
+    expect(t.toHistory()).toEqual([
+      { role: 'model', text: 'Next line:\n$$x = 5$$' },
+      { role: 'model', text: 'only detail' },
+    ]);
+  });
+});

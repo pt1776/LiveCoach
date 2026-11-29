@@ -9,8 +9,11 @@ import { playBeep, playTick } from '../voice/sounds';
 import { createRecognizer } from '../voice/webSpeechRecognizer';
 import { createWakeWord } from '../voice/voskWake';
 import { createVoice } from '../voice/naturalSpeaker';
+import { createTabBridge, type TabBridge } from '../page/tabBridge';
 
-const INITIAL_VIEW: CoachView = { mode: 'waitingWake', currentCoachLine: '', interimUser: '', error: null };
+let sharedBridge: TabBridge | null = null; // one message listener per panel
+
+const INITIAL_VIEW: CoachView = { mode: 'waitingWake', currentCoachLine: '', interimUser: '', error: null, pendingFill: null, canUndoFill: false, pageAccess: 'ok' };
 
 /** Owns the controller for the panel's lifetime and exposes its view, the chat history and settings. */
 export function useCoach() {
@@ -44,6 +47,8 @@ export function useCoach() {
         beep: playBeep,
         tick: playTick,
         micPermission: ensureMicPermission,
+        bridge: (sharedBridge ??= createTabBridge()),
+        isMac: /mac/i.test(navigator.platform),
       });
       controllerRef.current = controller;
       controller.subscribe(setView);
