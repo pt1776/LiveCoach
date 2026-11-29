@@ -30,8 +30,6 @@ function loadModel(): Promise<Model> {
         console.error('[wake] vosk worker error', e.message, e);
         failLoad(new Error(`wake word engine crashed: ${e.message}`));
       });
-      this.addEventListener('messageerror', (e) => console.error('[wake] vosk worker messageerror', e));
-      this.addEventListener('message', (e) => console.debug('[wake] vosk worker message', e.data));
     }
   } as typeof Worker;
   try {

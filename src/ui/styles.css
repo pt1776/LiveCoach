@@ -69,3 +69,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .settings-actions { display: flex; gap: 8px; margin-top: 14px; }
 .settings-actions button { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
 .settings-actions .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.crash { padding: 14px; }
+.crash h2 { font-size: 15px; margin: 0 0 8px; }
+.crash pre { white-space: pre-wrap; font-size: 11px; background: var(--coach); padding: 8px; border-radius: 6px; max-height: 60vh; overflow: auto; }
+.crash button { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
