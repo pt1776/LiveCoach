@@ -4,3 +4,8 @@ node_modules/
 .superpowers/
 .env*
 *.log
+stats.html
+web-ext.config.ts
+public/vad/
+public/vosk/
+public/kokoro/

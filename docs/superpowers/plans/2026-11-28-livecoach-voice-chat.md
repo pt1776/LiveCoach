@@ -1,141 +1,84 @@
-# LiveCoach v0.1 Voice + Text Chat Implementation Plan
+# LiveCoach v0.1 Voice + Text Chat Implementation Plan (rev 2: Chrome voice)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Chrome MV3 side-panel extension where the user talks to a Gemini Live coach after saying "Hey Coach", or types to it. All turns show in one chat history. The coach replies in a short natural voice that can be interrupted, and auto-pauses with a beep.
+**Goal:** A Chrome MV3 side-panel extension where the user talks to a coach after saying "Hey Coach", or types to it. All turns show in one chat history. The coach answers in short spoken sentences that can be interrupted, and auto-pauses with a beep.
 
 **Architecture:**
 - Everything runs in the side panel page. There is no backend.
-- A pure **listening state machine** decides what happens, and a **CoachController** carries out its effects against injected audio/LLM adapters. The controller is unit-tested with fakes.
-- The real adapters handle:
-  - mic capture: AudioWorklet producing 16 kHz PCM, with a pre-roll ring buffer
-  - Silero VAD (`@ricky0123/vad-web`)
-  - Porcupine wake word
-  - a 24 kHz playback queue routed through an `<audio>` element, so Chrome's echo canceller sees it
-  - a Gemini Live session (`@google/genai`)
-- React renders the layout-B UI from controller state and the transcript.
+- A pure **listening state machine** decides what happens, and a **CoachController** carries out its effects against injected adapters. The controller is unit-tested with fakes.
+- The adapters are:
+  - Chrome `SpeechRecognition` (speech in)
+  - Gemini text streaming (the reply)
+  - `speechSynthesis` (speech out)
+  - Silero VAD (barge-in)
+  - Porcupine (wake word)
+  - a WebAudio beep
+- React renders the layout-B UI.
 
-**Tech Stack:** TypeScript, WXT (MV3), React 18, Vitest (with WXT's `WxtVitest` plugin and its fake browser), `@google/genai`, `@ricky0123/vad-web`, `@picovoice/porcupine-web` + `@picovoice/web-voice-processor`. Node 22 / npm are installed on the dev machine.
+**Tech Stack:** TypeScript, WXT 0.21 (MV3), React 19, Vitest (with WXT's `WxtVitest` plugin and fake browser), `@google/genai`, `@ricky0123/vad-web`, `@picovoice/porcupine-web` + `@picovoice/web-voice-processor`.
 
-**Spec:** `docs/superpowers/specs/2026-11-28-livecoach-voice-chat-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-28-livecoach-voice-chat-design.md`. **Amendment 1 overrides the Gemini Live parts.**
 
 ## Global Constraints
 
-- Chrome Manifest V3 extension. The UI is the **side panel**, one per window, and opens on the toolbar icon click (`openPanelOnActionClick: true`).
-- LLM: **Gemini only**, through the user's own free-tier API key stored in `chrome.storage.local`. The key is sent nowhere except Google's API.
-- **If no native-audio Gemini Live model works on the free tier, or its limits are too tight to test, STOP and report to the user. Do not switch models silently** (Task 1 gate).
-- Mic audio is sent to Gemini **only** in modes `listening`/`coachSpeaking` while local VAD says the user is speaking (plus the pre-roll for that utterance). Nothing is sent in `waitingWake`, `autoPaused` or `muted`.
+- Chrome MV3. The UI is the side panel, which opens on the toolbar icon click. Done in Task 1.
+- LLM: Gemini text, default model **`gemini-3.5-flash-lite`**, using the user's own key from `chrome.storage.local`. The key is sent only to Google's API.
+- Speech recognition runs only in mode `listening`. It never runs in `waitingWake`, `autoPaused` or `muted`.
 - Default follow-up window: **12 000 ms**, configurable.
-- Latency target: first reply audio within **~1.5 s** of the user finishing speaking.
-- Replies: 1–2 sentences, one step at a time, no lists or markdown, and a clarifying question when the request is ambiguous.
-- Must work on **laptop speakers**: barge-in works, and the coach must not interrupt itself.
-- MV3 forbids remote code: all WASM/ONNX/model files are bundled under `public/`. The CSP includes `'wasm-unsafe-eval'`.
-- Live audio formats: input 16-bit PCM mono **16 kHz** (`audio/pcm;rate=16000`), output 16-bit PCM mono **24 kHz**.
-- Only the author uses v0.1: manual key entry and a manual mic-permission step are fine.
-- Keep LLM access behind `VoiceProvider`/`TextProvider` interfaces (Task 6) so a second provider can be added later.
+- Latency target: speech starts within **~1.5 s** of the user finishing speaking. Speak the first sentence as soon as it's complete; don't wait for the full reply.
+- Replies: 1–2 sentences, one step at a time, no lists or markdown, and a clarifying question when ambiguous. Strip markdown before speaking and before display.
+- Laptop speakers: barge-in works, and the coach doesn't interrupt itself.
+- MV3: no remote code. All WASM/ONNX/model files are bundled under `public/`, and the CSP has `'wasm-unsafe-eval'` (done).
+- Single user: manual keys (Gemini, Picovoice) in Settings, and a manual mic-permission page.
+- The voice layer sits behind interfaces (`Recognizer`, `ReplyProvider`, `Speaker`), so Gemini Live can replace it later.
 
 ## Review Focus
 
-1. **Coach voice leaking into the laptop mic** triggers VAD and the coach "interrupts itself". Expected: no self-interruption. Covered by the barge-in sensitivity effect test (Task 8) and manual test 3 (Task 10).
-2. **First syllables cut off** because VAD fires ~100–300 ms after speech starts. Expected: the start of the user's words reaches Gemini. Covered by the pre-roll test in Task 8.
-3. **Live session drops mid-conversation** (time limit, `goAway`, network). Expected: it reconnects and continues the same thread. Covered by the reconnect test in Task 8.
-4. **Missing or invalid API key, or mic permission not granted.** Expected: a clear message in the panel pointing to Settings or the permission page, with no crash or silent failure. Covered by the error-state test in Task 8 and a manual check in Task 10.
-5. **Typed message while muted or waiting for the wake word.** Expected: the reply appears as text, is spoken according to the toggle, and the mic stays off if muted. Covered by the typed-message tests in Task 8.
+1. **The coach's voice through the laptop speakers triggers VAD**, so it interrupts itself. Expected: no self-interruption. Covered by the barge-in sensitivity test (Task 6) and the audiotest page plus acceptance test 3.
+2. **The user says "Hey Coach, how do I…" in one breath**, so the first words are lost before recognition starts. Expected: a short "listening" tick plays on wake so the user knows when to talk, and the recognizer starts immediately. Covered by the Task 6 test (`WAKE` → `playTick` and `startRecognition` in the same dispatch) and acceptance test 1.
+3. **Missing or invalid API key, mic denied, or recognition `network`/`not-allowed` errors.** Expected: a clear banner, no crash, return to `waitingWake`. Covered by the Task 6 error tests.
+4. **A reply stream fails or returns empty partway through.** Expected: whatever was spoken stays in history, an error banner shows, and the mode returns to `listening` with the follow-up timer. Covered by the Task 6 test.
+5. **Typed message while muted or waiting.** Expected: the reply is shown, spoken according to the toggle, and the mic stays off if muted. Covered by the Task 6 tests.
 
 ---
 
-### Task 1: Scaffold the project, and gate on Gemini free-tier support
+### Task 1: Scaffold the project and Gemini gate — DONE (gate failed; amended by the user to Chrome voice)
+
+### Task 2: Settings, system prompt, text utilities
 
 **Files:**
-- Create: WXT React-TS project at repo root (`package.json`, `wxt.config.ts`, `tsconfig.json`, `vitest.config.ts`), `.gitignore` (include `node_modules`, `.output`, `.wxt`, `.superpowers/`, `.env*`)
-- Create: `entrypoints/background.ts`, `entrypoints/sidepanel/index.html`, `entrypoints/sidepanel/main.tsx`
-- Create: `scripts/check-gemini.mjs`
-- Create: `docs/gemini-check.md` (the result)
-
-**Interfaces:**
-- Produces: the verified Live model ID, text model ID, and whether the Live model accepts `responseModalities: [TEXT]`. These are recorded in `docs/gemini-check.md` and used as `DEFAULT_SETTINGS` in Task 2.
-
-- [ ] **Step 1:** `git init`. Scaffold with `npx wxt@latest init . --template react` (npm), then `npm i @google/genai` and `npm i -D vitest`.
-- [ ] **Step 2:** In `wxt.config.ts`, set:
-  - manifest `permissions: ['sidePanel', 'storage']`
-  - `side_panel.default_path` pointing to the sidepanel entry (WXT generates it from `entrypoints/sidepanel`)
-  - `content_security_policy.extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"`
-  - `action: {}`
-
-  In `background.ts`, call `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`.
-- [ ] **Step 3:** Run `npm run build`. Load `.output/chrome-mv3` unpacked in Chrome, then click the toolbar icon. Expected: the side panel opens and shows a placeholder "LiveCoach". Run `npx vitest run`. Expected: it exits 0 (no tests yet, so pass `--passWithNoTests`).
-- [ ] **Step 4:** Write `scripts/check-gemini.mjs`. It reads `GEMINI_API_KEY` from the environment and:
-  - (a) lists models and prints those whose supported methods include `bidiGenerateContent`
-  - (b) connects with `ai.live.connect` to the newest native-audio Live model, using `responseModalities: [Modality.AUDIO]`, `outputAudioTranscription: {}`, `inputAudioTranscription: {}`; sends the text turn "Say hello in one short sentence"; and reports bytes of audio received, the output transcript, and time to first audio
-  - (c) retries (b) with `responseModalities: [Modality.TEXT]` and reports success or the error
-  - (d) calls `ai.models.generateContent` on the current free-tier Flash text model with "Say hi" and reports the result
-- [ ] **Step 5:** Ask the user for their Gemini API key. Run `GEMINI_API_KEY=... node scripts/check-gemini.mjs`. **Never write the key to a file or commit it.** Record the results in `docs/gemini-check.md`.
-- [ ] **Step 6: GATE.** If (b) fails on the free key, or the reported free-tier Live limits make a ~30-minute test session impossible, **stop and report to the user**. Otherwise continue.
-- [ ] **Step 7:** Commit: `chore: scaffold WXT side panel and verify Gemini Live free tier`.
-
-### Task 2: Settings and system prompt
-
-**Files:**
-- Create: `src/core/settings.ts`, `src/core/systemPrompt.ts`
-- Test: `src/core/settings.test.ts`, `src/core/systemPrompt.test.ts`
+- Create: `src/core/settings.ts`, `src/core/systemPrompt.ts`, `src/core/text.ts`
+- Test: `src/core/settings.test.ts`, `src/core/systemPrompt.test.ts`, `src/core/text.test.ts`
 
 **Interfaces:**
 - Produces:
   ```ts
   export interface Settings {
-    geminiApiKey: string; picovoiceAccessKey: string;
-    liveModel: string; textModel: string; voiceName: string;
-    followUpWindowMs: number; speakTypedReplies: boolean;
+    geminiApiKey: string; picovoiceAccessKey: string; textModel: string;
+    ttsVoiceName: string; speechLang: string; followUpWindowMs: number; speakTypedReplies: boolean;
   }
-  export const DEFAULT_SETTINGS: Settings; // keys '', models from docs/gemini-check.md, voiceName 'Puck', followUpWindowMs 12000, speakTypedReplies true
-  export function loadSettings(): Promise<Settings>;            // merges stored values over defaults
+  export const DEFAULT_SETTINGS: Settings; // '', '', 'gemini-3.5-flash-lite', '' (= auto), 'en-US', 12000, true
+  export function loadSettings(): Promise<Settings>;
   export function saveSettings(patch: Partial<Settings>): Promise<Settings>;
   export function buildSystemPrompt(): string;
+  export function stripMarkdown(s: string): string;
+  export class SentenceChunker { push(text: string): string[]; flush(): string[] } // returns completed sentences
   ```
 
 - [ ] **Step 1: Write the failing tests**
-  - `loadSettings returns defaults when storage empty`: expect `followUpWindowMs === 12000` and `speakTypedReplies === true`.
-  - `saveSettings persists and merges`: save `{geminiApiKey:'k'}`, then load. Expect `'k'` and the other defaults intact.
-  - `buildSystemPrompt states the rules`: the prompt contains "one step at a time", "1–2 sentences" or "one or two sentences", "no lists" and "clarifying question", and contains no `*`, `#` or `-` bullets.
-
-  Use WXT's `fakeBrowser` (reset in `beforeEach`).
-- [ ] **Step 2:** Run `npx vitest run src/core`. Expected: FAIL (modules missing).
-- [ ] **Step 3:** Implement with `browser.storage.local` under the key `'settings'`. The prompt describes LiveCoach as a friendly voice coach helping someone do a task on a website, speaking aloud, and states the rules from the Global Constraints. It explicitly says the coach cannot see the page yet, so it should describe where things usually are and ask the user what they see.
+  - Settings defaults and merge (as in rev 1, with the new fields).
+  - The prompt includes "one step at a time", "one or two sentences", "no lists", "clarifying question" and "cannot see".
+  - `stripMarkdown('Click **Create New Listing**, then `Vehicles`.')` gives `'Click Create New Listing, then Vehicles.'`. It also strips `#`, `-`/`*` bullets and `[text](url)` → `text`.
+  - Chunker: `push('Click Market')` gives `[]`. `push('place. Then sell')` gives `['Click Marketplace.']`. `flush()` gives `['Then sell']`. `?` and `!` also end sentences. `"e.g."` and decimals like `"2.5"` don't split.
+- [ ] **Step 2:** Run `npx vitest run src/core`. Expected: FAIL.
+- [ ] **Step 3:** Implement. Settings live in `browser.storage.local['settings']`.
 - [ ] **Step 4:** Run `npx vitest run src/core`. Expected: PASS.
-- [ ] **Step 5:** Commit: `feat: settings storage and coach system prompt`.
+- [ ] **Step 5:** Commit: `feat: settings, system prompt, text utilities`.
 
 ### Task 3: Transcript store
 
-**Files:**
-- Create: `src/core/transcript.ts`
-- Test: `src/core/transcript.test.ts`
-
-**Interfaces:**
-- Produces:
-  ```ts
-  export type Role = 'user' | 'coach'; export type Source = 'voice' | 'text';
-  export interface Entry { id: string; role: Role; source: Source; text: string; final: boolean }
-  export interface HistoryTurn { role: 'user' | 'model'; text: string }
-  export class Transcript {
-    entries(): readonly Entry[];
-    appendPartial(role: Role, source: Source, chunk: string): void; // extends the open (non-final) entry of that role, or opens one
-    finalize(role: Role): void;                                     // closes the open entry of that role, if any
-    addFinal(role: Role, source: Source, text: string): void;
-    toHistory(maxEntries?: number): HistoryTurn[];                  // default 20, final non-empty entries only, coach→'model'
-    subscribe(fn: () => void): () => void;
-  }
-  ```
-
-- [ ] **Step 1: Write the failing tests**
-  - `partials accumulate`: `appendPartial('coach','voice','Click ')` then `'Marketplace.'` gives 1 entry, text `'Click Marketplace.'`, `final === false`.
-  - `finalize then partial opens new entry`: gives 2 entries.
-  - `interleaved roles keep separate open entries`.
-  - `toHistory maps roles and limits`: 25 finals give 20 items, the last item is the newest, and `role` is `'model'` for coach.
-  - `subscribe notifies on change, unsubscribe stops`.
-- [ ] **Step 2:** Run `npx vitest run src/core/transcript.test.ts`. Expected: FAIL.
-- [ ] **Step 3:** Implement. Use `crypto.randomUUID()` for IDs.
-- [ ] **Step 4:** Run the same command. Expected: PASS.
-- [ ] **Step 5:** Commit: `feat: transcript store`.
+Unchanged from rev 1: `Transcript` with `entries`, `appendPartial`, `finalize`, `addFinal`, `toHistory(max=20)` and `subscribe`, plus `Role`, `Source`, `Entry` and `HistoryTurn`, and the same five tests. Commit: `feat: transcript store`.
 
 ### Task 4: Listening state machine
 
@@ -146,273 +89,180 @@
 **Interfaces:**
 - Produces:
   ```ts
-  export type Mode = 'waitingWake' | 'listening' | 'coachSpeaking' | 'autoPaused' | 'muted';
+  export type Mode = 'waitingWake' | 'listening' | 'thinking' | 'coachSpeaking' | 'autoPaused' | 'muted';
   export interface MachineState { mode: Mode; userSpeaking: boolean }
-  export const INITIAL: MachineState; // { mode: 'waitingWake', userSpeaking: false }
+  export const INITIAL: MachineState; // waitingWake, false
   export type ListenEvent =
     | { type: 'WAKE' } | { type: 'TALK_NOW' } | { type: 'SPEECH_START' } | { type: 'SPEECH_END' }
-    | { type: 'COACH_AUDIO_START' } | { type: 'COACH_TURN_DONE' } | { type: 'FOLLOWUP_TIMEOUT' }
-    | { type: 'BEEP_DONE' } | { type: 'PAUSE' } | { type: 'MUTE' } | { type: 'UNMUTE' };
+    | { type: 'USER_FINAL'; text: string } | { type: 'COACH_SPEAK_START' } | { type: 'COACH_TURN_DONE' }
+    | { type: 'FOLLOWUP_TIMEOUT' } | { type: 'BEEP_DONE' } | { type: 'PAUSE' } | { type: 'MUTE' } | { type: 'UNMUTE' };
   export type Effect =
-    | 'openSession' | 'closeSession' | 'startFollowUpTimer' | 'clearFollowUpTimer'
-    | 'sendActivityStart' | 'sendActivityEnd' | 'stopPlayback' | 'playBeep'
-    | 'micOn' | 'micOff' | 'vadNormal' | 'vadBargeIn';
+    | 'playTick' | 'startRecognition' | 'stopRecognition' | 'startFollowUpTimer' | 'clearFollowUpTimer'
+    | 'askCoach' | 'stopCoach' | 'playBeep' | 'micOn' | 'micOff' | 'vadNormal' | 'vadBargeIn';
   export function transition(s: MachineState, e: ListenEvent): { state: MachineState; effects: Effect[] };
-  export function shouldStreamAudio(s: MachineState): boolean; // userSpeaking && (mode==='listening'||mode==='coachSpeaking')
   ```
 
-- [ ] **Step 1: Write the failing tests.** One test per row of this table. Any (state, event) pair not listed returns the same state with `[]`. Effects are compared in order.
+- [ ] **Step 1: Write the failing tests**, one per row. Unlisted pairs return the same state with `[]`. Effects are compared in order.
 
-  | From mode | Event | To mode / userSpeaking | Effects |
+  | From | Event | To / userSpeaking | Effects |
   |---|---|---|---|
-  | waitingWake | WAKE or TALK_NOW | listening / false | openSession, startFollowUpTimer |
-  | waitingWake | SPEECH_START | waitingWake (unchanged) | — |
-  | waitingWake | COACH_AUDIO_START | coachSpeaking | vadBargeIn |
-  | listening | SPEECH_START | listening / true | clearFollowUpTimer, sendActivityStart |
-  | listening | SPEECH_END (when userSpeaking) | listening / false | sendActivityEnd, startFollowUpTimer |
-  | listening | COACH_AUDIO_START | coachSpeaking | clearFollowUpTimer, vadBargeIn |
-  | listening | FOLLOWUP_TIMEOUT (userSpeaking false) | autoPaused | closeSession, playBeep |
-  | listening | FOLLOWUP_TIMEOUT (userSpeaking true) | unchanged | — |
-  | coachSpeaking | SPEECH_START | listening / true | stopPlayback, vadNormal, sendActivityStart |
-  | coachSpeaking | COACH_TURN_DONE | listening / false | vadNormal, startFollowUpTimer |
+  | waitingWake | WAKE or TALK_NOW | listening / false | playTick, startRecognition, startFollowUpTimer |
+  | waitingWake | SPEECH_START | unchanged | — |
+  | waitingWake | COACH_SPEAK_START | coachSpeaking | vadBargeIn |
+  | listening | SPEECH_START | listening / true | clearFollowUpTimer |
+  | listening | SPEECH_END | listening / false | startFollowUpTimer |
+  | listening | USER_FINAL | thinking / false | clearFollowUpTimer, stopRecognition, askCoach |
+  | listening | COACH_SPEAK_START | coachSpeaking | stopRecognition, clearFollowUpTimer, vadBargeIn |
+  | listening | FOLLOWUP_TIMEOUT (not speaking) | autoPaused | stopRecognition, playBeep |
+  | listening | FOLLOWUP_TIMEOUT (speaking) | unchanged | — |
+  | thinking | COACH_SPEAK_START | coachSpeaking | vadBargeIn |
+  | thinking | COACH_TURN_DONE | listening / false | startRecognition, startFollowUpTimer |
+  | coachSpeaking | SPEECH_START | listening / true | stopCoach, vadNormal, startRecognition |
+  | coachSpeaking | COACH_TURN_DONE | listening / false | vadNormal, startRecognition, startFollowUpTimer |
   | autoPaused | BEEP_DONE | waitingWake | — |
-  | any except muted | PAUSE | waitingWake / false | stopPlayback, clearFollowUpTimer, vadNormal, closeSession |
-  | any except muted | MUTE | muted / false | micOff, clearFollowUpTimer, vadNormal |
+  | any but muted | PAUSE | waitingWake / false | stopCoach, stopRecognition, clearFollowUpTimer, vadNormal |
+  | any but muted | MUTE | muted / false | micOff, stopRecognition, clearFollowUpTimer, vadNormal |
   | muted | UNMUTE | waitingWake | micOn |
-  | muted | anything else | muted (unchanged) | — |
+  | muted | anything else | unchanged | — |
 
-  Also test `shouldStreamAudio` for each mode with `userSpeaking` true and false.
+  The `askCoach` effect's text comes from the event. The controller reads it from the dispatched event.
 - [ ] **Step 2:** Run `npx vitest run src/core/listeningMachine.test.ts`. Expected: FAIL.
 - [ ] **Step 3:** Implement as a pure switch.
 - [ ] **Step 4:** Run the same command. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: listening state machine`.
 
-### Task 5: PCM utilities and pre-roll ring buffer
+### Task 5: Voice-layer interfaces and the Gemini reply provider
 
 **Files:**
-- Create: `src/audio/pcm.ts`, `src/audio/ringBuffer.ts`
-- Test: `src/audio/pcm.test.ts`, `src/audio/ringBuffer.test.ts`
+- Create: `src/voice/types.ts`, `src/voice/geminiReply.ts`
+- Test: `src/voice/geminiReply.test.ts`
 
 **Interfaces:**
-- Produces:
-  ```ts
-  export function downsample(input: Float32Array, fromRate: number, toRate: number): Float32Array; // averaging; returns input when rates equal
-  export function floatTo16BitPCM(input: Float32Array): Int16Array;  // clamps to [-1,1]; 1 → 32767, -1 → -32768
-  export function int16ToBase64(pcm: Int16Array): string;            // little-endian bytes
-  export function base64PcmToFloat32(b64: string): Float32Array;     // inverse, /32768
-  export class FrameRingBuffer { constructor(maxMs: number, sampleRate: number); push(f: Int16Array): void; drain(): Int16Array[]; clear(): void }
-  ```
-
-- [ ] **Step 1: Write the failing tests**
-  - `downsample 48k→16k length`: 4800 samples give 1600.
-  - `floatTo16BitPCM clamps`: `[2, -2, 0.5]` gives `[32767, -32768, 16384]` (±1).
-  - `base64 round trip`: random Int16Array → base64 → float → back within 1 LSB.
-  - `ring buffer keeps only last maxMs`: `new FrameRingBuffer(500, 16000)`. Push 10 frames of 160 ms (2560 samples). `drain()` totals ≤ 8000 + one frame of samples, contains the newest frame, and is empty after draining.
-- [ ] **Step 2:** Run `npx vitest run src/audio`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `npx vitest run src/audio`. Expected: PASS.
-- [ ] **Step 5:** Commit: `feat: pcm conversion and pre-roll ring buffer`.
-
-### Task 6: Gemini providers (Live voice and text fallback)
-
-**Files:**
-- Create: `src/llm/types.ts`, `src/llm/geminiLive.ts`, `src/llm/geminiText.ts`
-- Test: `src/llm/geminiLive.test.ts`
-
-**Interfaces:**
-- Consumes: `Settings` (Task 2), `HistoryTurn` (Task 3), `int16ToBase64`/`base64PcmToFloat32` (Task 5).
+- Consumes: `Settings`, `HistoryTurn`.
 - Produces:
   ```ts
   // types.ts
-  export interface VoiceSessionEvents {
-    onAudio(chunk: Float32Array): void; onInputTranscript(text: string): void; onOutputTranscript(text: string): void;
-    onTurnComplete(): void; onInterrupted(): void; onClosed(reason: 'requested' | 'goAway' | 'error' | 'remote'): void;
-    onError(err: Error): void;
-  }
-  export interface VoiceSession { sendAudio(pcm16k: Int16Array): void; activityStart(): void; activityEnd(): void; sendText(text: string): void; close(): void }
-  export interface VoiceProvider { connect(o: { systemPrompt: string; history: HistoryTurn[]; events: VoiceSessionEvents }): Promise<VoiceSession> }
-  export interface TextProvider { reply(o: { systemPrompt: string; history: HistoryTurn[]; userText: string }): Promise<string> }
-  // geminiLive.ts
-  export type MappedEvent =
-    | { kind: 'audio'; b64: string } | { kind: 'inputText'; text: string } | { kind: 'outputText'; text: string }
-    | { kind: 'turnComplete' } | { kind: 'interrupted' } | { kind: 'resumeHandle'; handle: string } | { kind: 'goAway' };
-  export function mapServerMessage(msg: unknown): MappedEvent[];
-  export class GeminiLiveProvider implements VoiceProvider { constructor(settings: Settings) }
-  // geminiText.ts
-  export class GeminiTextProvider implements TextProvider { constructor(settings: Settings) }
-  ```
-
-- [ ] **Step 1: Write the failing tests** for `mapServerMessage`, using message shapes from the current `@google/genai` `LiveServerMessage` type:
-  - `serverContent.modelTurn.parts[].inlineData.data` gives `audio` events, in order
-  - `serverContent.inputTranscription.text` gives `inputText`
-  - `serverContent.outputTranscription.text` gives `outputText`
-  - `serverContent.turnComplete` gives `turnComplete`
-  - `serverContent.interrupted` gives `interrupted`
-  - `sessionResumptionUpdate.newHandle` (when `resumable`) gives `resumeHandle`
-  - `goAway` gives `goAway`
-  - a message with several fields produces all of them in the order above
-  - `{}` gives `[]`
-- [ ] **Step 2:** Run `npx vitest run src/llm`. Expected: FAIL.
-- [ ] **Step 3:** Implement `GeminiLiveProvider.connect` with `new GoogleGenAI({ apiKey }).live.connect`:
-  - `model: settings.liveModel`
-  - `responseModalities: [AUDIO]`
-  - `systemInstruction`
-  - `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`
-  - `inputAudioTranscription: {}` and `outputAudioTranscription: {}`
-  - `realtimeInputConfig.automaticActivityDetection.disabled: true` (we send `activityStart`/`activityEnd` from local VAD)
-  - `sessionResumption: { handle: lastHandle }`
-  - `contextWindowCompression: { slidingWindow: {} }`
-
-  Keep `lastHandle` on the provider instance. If there is no handle and `history` is non-empty, send the history after `onopen` as one `sendClientContent({ turns, turnComplete: false })`. `sendAudio` → `sendRealtimeInput({ audio: { data, mimeType: 'audio/pcm;rate=16000' } })`. `sendText` → `sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true })`. Report `onClosed('requested')` only after `close()`. Verify field names against the installed SDK's types.
-
-  `GeminiTextProvider.reply` calls `models.generateContent` with `settings.textModel`, `systemInstruction` and the history plus the user turn.
-- [ ] **Step 4:** Run `npx vitest run src/llm`. Expected: PASS. Run `npx tsc --noEmit`. Expected: no errors.
-- [ ] **Step 5:** Commit: `feat: gemini live and text providers`.
-
-### Task 7: Browser audio adapters and mic permission page
-
-Hardware-bound and verified manually. Each adapter is thin. Logic lives in Tasks 4, 5 and 8.
-
-**Files:**
-- Create: `src/audio/mic.ts`, `public/worklets/capture-processor.js`, `src/audio/player.ts`, `src/audio/beep.ts`, `src/audio/vad.ts`, `src/audio/wakeWord.ts`
-- Create: `entrypoints/permission/index.html`, `entrypoints/permission/main.ts`
-- Create: `entrypoints/audiotest/index.html`, `entrypoints/audiotest/main.ts` (a dev harness page, which stays in the repo)
-- Add to `public/`: vad-web + onnxruntime-web WASM and the Silero model (`public/vad/`), Porcupine params and keyword file (`public/porcupine/`)
-
-**Interfaces:**
-- Consumes: `downsample`, `floatTo16BitPCM` (Task 5).
-- Produces (these are the shapes Task 8 injects):
-  ```ts
-  export interface Mic { start(): Promise<MediaStream>; stop(): void; onFrame(cb: (pcm16k: Int16Array) => void): void } // getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
-  export interface Player { enqueue(chunk24k: Float32Array): void; stop(): void; onDrained(cb: () => void): void; readonly playing: boolean }
-  export type PlayBeep = () => Promise<void>;          // 880 Hz sine, 150 ms, gentle envelope, resolves when done
-  export interface Vad { start(stream: MediaStream, cb: { onSpeechStart(): void; onSpeechEnd(): void }): Promise<void>; setSensitivity(m: 'normal' | 'bargeIn'): void; stop(): void }
+  export interface Recognizer { start(): void; stop(): void; onPartial(cb: (t: string) => void): void; onFinal(cb: (t: string) => void): void; onError(cb: (code: string) => void): void }
+  export interface ReplyProvider { stream(o: { systemPrompt: string; history: HistoryTurn[]; userText: string; signal: AbortSignal }): AsyncIterable<string> }
+  export interface Speaker { speak(sentence: string): void; stop(): void; onStart(cb: () => void): void; onIdle(cb: () => void): void } // onIdle: queue drained
+  export interface Vad { start(cb: { onSpeechStart(): void; onSpeechEnd(): void }): Promise<void>; setSensitivity(m: 'normal' | 'bargeIn'): void; stop(): void }
   export interface WakeWord { start(onWake: () => void): Promise<void>; stop(): void }
-  export function createMic(): Mic; export function createPlayer(): Player; export const playBeep: PlayBeep;
-  export function createVad(): Vad; export function createWakeWord(accessKey: string): WakeWord;
+  export type PlaySound = () => Promise<void>;
+  // geminiReply.ts
+  export function toContents(history: HistoryTurn[], userText: string): { role: 'user' | 'model'; parts: { text: string }[] }[];
+  export class GeminiReplyProvider implements ReplyProvider { constructor(getSettings: () => Settings) }
   ```
 
-- [ ] **Step 1:** Mic: an AudioWorklet posts Float32 frames, and the main thread downsamples to 16 kHz with `floatTo16BitPCM` in ~100 ms frames. Permission page: a button that calls `getUserMedia({audio:true})`, then shows "Microphone allowed. You can close this tab." When the side panel's `getUserMedia` throws `NotAllowedError`, it opens `chrome.runtime.getURL('/permission.html')` in a tab.
-- [ ] **Step 2:** Player: `AudioContext({ sampleRate: 24000 })`. Schedule buffers back to back. Output through a `MediaStreamAudioDestinationNode` to a hidden `HTMLAudioElement` (so it serves as the echo-cancellation reference). `stop()` cancels all scheduled sources immediately. `onDrained` fires when the queue empties after playing.
-- [ ] **Step 3:** VAD: use `MicVAD` with the shared stream (the stream option in the installed version) and local asset paths from `chrome.runtime.getURL('/vad/')`. Thresholds:
-  - `normal`: positive 0.5, min speech ≈ 100 ms
-  - `bargeIn`: positive 0.85, min speech ≈ 300 ms
+- [ ] **Step 1: Write the failing tests:** `toContents` maps the history and appends the user turn last. Consecutive same-role turns merge into one with their text joined by `"\n"` (Gemini expects alternating turns).
+- [ ] **Step 2:** Run `npx vitest run src/voice`. Expected: FAIL.
+- [ ] **Step 3:** Implement `stream` with `ai.models.generateContentStream({ model, contents, config: { systemInstruction, abortSignal: signal } })`, yielding `chunk.text`. Throw `Error('missingApiKey')` if the key is empty.
+- [ ] **Step 4:** Run `npx vitest run src/voice` and `npx tsc --noEmit`. Expected: PASS, no errors.
+- [ ] **Step 5:** Commit: `feat: voice interfaces and gemini reply provider`.
 
-  If the library can't change thresholds live, apply the stricter threshold in our `onSpeechStart` gate using the frame probabilities.
-- [ ] **Step 4:** Wake word: Porcupine Web with `WebVoiceProcessor`. The keyword is `public/porcupine/hey-coach_wasm.ppn`. Ask the user to create "Hey Coach" for platform Web on console.picovoice.ai and drop the file in. If the file is missing, fall back to the built-in `Computer` keyword and log `console.warn('Wake word "Hey Coach" model missing; using "Computer"')`. Also show that note in the Settings view (Task 9).
-- [ ] **Step 5:** Audio test page `audiotest.html` has buttons for: mic level meter, VAD speech start/end log, wake-word log, play beep, and play a 3 s 24 kHz test tone through Player with a Stop button. Run `npm run build`, load it, and open `chrome-extension://<id>/audiotest.html`. **Manual check:** each control behaves. While the test tone plays on **laptop speakers** at normal volume, the VAD log shows no speech start in `bargeIn` sensitivity.
-- [ ] **Step 6:** If the speaker check fails, try the documented loopback fallback: route Player output through an `RTCPeerConnection` loopback into the `<audio>` element. Re-check, and record which approach worked in `docs/gemini-check.md`.
-- [ ] **Step 7:** Commit: `feat: browser audio adapters, mic permission page, audio test harness`.
-
-### Task 8: CoachController
+### Task 6: CoachController
 
 **Files:**
 - Create: `src/controller/coachController.ts`
-- Test: `src/controller/coachController.test.ts` (fakes for every dependency; fake timers)
+- Test: `src/controller/coachController.test.ts` (fakes for all deps, fake timers)
 
 **Interfaces:**
-- Consumes: Tasks 2–7 exactly as declared.
 - Produces:
   ```ts
   export interface CoachDeps {
-    settings: Settings; transcript: Transcript; voice: VoiceProvider; text: TextProvider;
-    mic: Mic; vad: Vad; wake: WakeWord; player: Player; beep: PlayBeep;
+    getSettings: () => Settings; transcript: Transcript; reply: ReplyProvider; recognizer: Recognizer; speaker: Speaker;
+    vad: Vad; wake: WakeWord; beep: PlaySound; tick: PlaySound; micPermission: () => Promise<boolean>;
   }
-  export type CoachError = 'missingApiKey' | 'micDenied' | 'sessionFailed' | null;
+  export type CoachError = 'missingApiKey' | 'micDenied' | 'replyFailed' | 'recognitionFailed' | 'wakeWordUnavailable' | null;
   export interface CoachView { mode: Mode; currentCoachLine: string; error: CoachError }
   export class CoachController {
     constructor(deps: CoachDeps);
-    start(): Promise<void>;             // mic, vad, wake; mode waitingWake
-    dispatch(e: ListenEvent): void;     // runs transition(), then executes effects
-    talkNow(): void; pause(): void; toggleMute(): void;
-    sendTyped(text: string): Promise<void>;
-    subscribe(fn: (v: CoachView) => void): () => void;
-    dispose(): void;
+    start(): Promise<void>; dispatch(e: ListenEvent): void;
+    talkNow(): void; pause(): void; toggleMute(): void; sendTyped(text: string): Promise<void>;
+    subscribe(fn: (v: CoachView) => void): () => void; dispose(): void;
   }
   ```
 
   **Wiring:**
-  - Wake → `WAKE`. VAD start/end → `SPEECH_START`/`SPEECH_END`.
-  - Every mic frame goes into a `FrameRingBuffer(500, 16000)`. If `shouldStreamAudio`, it goes to `session.sendAudio`.
-  - On the `sendActivityStart` effect: call `activityStart()`, then send `ring.drain()` frames first.
-  - First `onAudio` of a turn → `COACH_AUDIO_START`, and `player.enqueue`.
-  - `onTurnComplete` plus `player.onDrained` → `COACH_TURN_DONE`.
-  - `onInterrupted` → `player.stop()`.
-  - Transcripts:
-    - `onInputTranscript` → `appendPartial('user','voice')`
-    - `onOutputTranscript` → `appendPartial('coach','voice')` and update `currentCoachLine`
-    - finalize both on turn complete
-  - `openSession`: if `settings.geminiApiKey` is empty, set the error to `missingApiKey` and return to `waitingWake`. Otherwise `voice.connect({ systemPrompt: buildSystemPrompt(), history: transcript.toHistory(), events })`.
-  - `onClosed('goAway' | 'remote' | 'error')` while mode is `listening`/`coachSpeaking` → reconnect once with the same call. If that fails, the error is `sessionFailed` and the mode is `waitingWake`.
-  - `playBeep` effect → `beep().then(() => dispatch(BEEP_DONE))`.
-  - `startFollowUpTimer` → `setTimeout(() => dispatch(FOLLOWUP_TIMEOUT), settings.followUpWindowMs)`.
+  - `start()`: `micPermission()`. If false, `error = 'micDenied'` and stop there. Otherwise start the VAD, then the wake word. If the wake word rejects (no Picovoice key, etc.), `error = 'wakeWordUnavailable'`; talk-now and typing still work.
+  - Wake → `WAKE`.
+  - VAD → `SPEECH_START`/`SPEECH_END`.
+  - Recognizer events:
+    - partial → `transcript.appendPartial('user','voice')`
+    - final → `transcript.appendPartial` the remainder, then `finalize('user')`, then `USER_FINAL{text}`. Empty finals are ignored.
+    - error `no-speech`/`aborted` → ignore. `not-allowed` → `micDenied`. Anything else → `recognitionFailed`, then `PAUSE`.
+  - `askCoach(text, {speak: true})`:
+    - new AbortController
+    - `history = transcript.toHistory()` excluding the entry just added
+    - for each chunk: `stripMarkdown`, `appendPartial('coach','voice'|'text')`, update `currentCoachLine`, and pass each completed chunker sentence to `speaker.speak`
+    - at the end, flush the chunker, then `finalize('coach')`
+    - the first `speaker.onStart` → `COACH_SPEAK_START`
+    - `COACH_TURN_DONE` fires when the stream has ended **and** the speaker is idle, or immediately if nothing was spoken
+    - errors: `missingApiKey`, or any other failure → `replyFailed`, then `COACH_TURN_DONE`
+  - `stopCoach`: abort the controller, `speaker.stop()`, `finalize('coach')`.
+  - `playBeep` → `beep().then(() => dispatch(BEEP_DONE))`. `playTick` → `tick()` (fire and forget).
+  - `startFollowUpTimer` → `setTimeout(FOLLOWUP_TIMEOUT, getSettings().followUpWindowMs)`.
+  - `micOff`/`micOn`: stop/start the VAD and wake word.
+  - `sendTyped(text)`: `addFinal('user','text',text)`, then `askCoach(text, { speak: getSettings().speakTypedReplies })`. With speak off, no speaker calls and no machine events, except that the mode never leaves its current value.
 
 - [ ] **Step 1: Write the failing tests**
-  - `no audio sent while waitingWake`: emit mic frames and VAD speech. `session.sendAudio` is never called and no session is opened.
-  - `wake opens session and streams only during speech`: WAKE, then frames (none sent), then SPEECH_START (frames sent), then SPEECH_END (stops).
-  - `pre-roll flushed on speech start`: push 3 frames before SPEECH_START. Those 3 frames are sent right after `activityStart`, in order, before any new frame.
-  - `barge-in`: during coachSpeaking, SPEECH_START → `player.stop` is called and `vad.setSensitivity` is called with `'normal'`. On COACH_AUDIO_START, `setSensitivity('bargeIn')` is called.
-  - `follow-up timeout beeps and returns to waitingWake`: after COACH_TURN_DONE, advance 12 000 ms. `beep` is called, the session is closed, and the mode is `waitingWake` after the beep resolves.
-  - `speech resets follow-up timer`: SPEECH_START at 11 s, so no timeout at 12 s.
-  - `reconnect on goAway keeps history`: a transcript with 2 finals, then `onClosed('goAway')` while listening. `voice.connect` is called a second time with `history.length === 2`.
-  - `missing api key`: empty key, then WAKE. `error === 'missingApiKey'`, the mode is `waitingWake`, and `connect` is not called.
-  - `mic denied`: `mic.start` rejects with `NotAllowedError`, so `error === 'micDenied'`.
-  - `typed message, speak on`: `sendTyped('what about pricing?')` with no session. The session opens, `sendText` is called, and the transcript gains a user entry with `source 'text'`.
-  - `typed message, speak off`: `speakTypedReplies false`. `text.reply` is called, its result is added as a final coach entry, and `voice.connect` is not called.
-  - `typed while muted`: speak on. Text is sent and the reply audio plays, but `mic.start` is not called again and the mode stays `muted`.
-  - `pause`: during coachSpeaking, `pause()` → `player.stop`, session closed, mode `waitingWake`.
+  - `recognition never starts while waitingWake`: VAD speech while waiting → `recognizer.start` not called.
+  - `wake starts tick and recognition`: WAKE → `tick` and `recognizer.start` both called synchronously.
+  - `final transcript asks coach with history`: the user says "how do I sell my car". `reply.stream` gets `userText` and a history that excludes that text.
+  - `speaks first sentence before stream ends`: the stream yields `'Open Marketplace. '` then waits. `speaker.speak('Open Marketplace.')` is called before the stream resolves.
+  - `markdown stripped`: `'Click **Sell**.'` → spoken and displayed as `'Click Sell.'`.
+  - `barge-in`: during coachSpeaking, SPEECH_START → abort signal fired, `speaker.stop`, `vad.setSensitivity('normal')`, `recognizer.start`. COACH_SPEAK_START → `setSensitivity('bargeIn')`.
+  - `turn done waits for speaker idle`: the stream ends while the speaker is still busy, so the mode stays coachSpeaking. Speaker idle → listening, and the timer starts.
+  - `follow-up timeout beeps then waits`: advance 12 000 ms → `beep`, `recognizer.stop`, mode `waitingWake` after the beep.
+  - `speech resets timer`: SPEECH_START at 11 s means no timeout at 12 s.
+  - `missing key`: the stream throws `missingApiKey` → error set, mode `listening`.
+  - `stream fails midway`: one sentence, then a throw → that sentence stays in the transcript, `error === 'replyFailed'`, mode `listening`.
+  - `mic denied`: `micPermission` false → `micDenied`, VAD not started.
+  - `wake word unavailable`: `wake.start` rejects → `wakeWordUnavailable`, and `talkNow()` still works.
+  - `typed, speak on`: entry with `source 'text'`, `speaker.speak` called.
+  - `typed, speak off`: no `speaker.speak`, the reply is in the transcript, mode unchanged.
+  - `typed while muted`: speaks, mode stays `muted`, `vad.start` not re-called.
+  - `pause`: during coachSpeaking → abort, `speaker.stop`, `recognizer.stop`, mode `waitingWake`.
 - [ ] **Step 2:** Run `npx vitest run src/controller`. Expected: FAIL.
-- [ ] **Step 3:** Implement per the wiring above.
-- [ ] **Step 4:** Run `npx vitest run`. Expected: all suites PASS.
-- [ ] **Step 5:** Commit: `feat: coach controller wiring state machine to audio and gemini`.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `npx vitest run`. Expected: all PASS.
+- [ ] **Step 5:** Commit: `feat: coach controller`.
 
-### Task 9: Side panel UI (layout B) and settings
+### Task 7: Browser adapters, mic permission page, audio test page
 
-**Files:**
-- Create: `entrypoints/sidepanel/App.tsx`, `src/ui/Orb.tsx`, `src/ui/ChatHistory.tsx`, `src/ui/Composer.tsx`, `src/ui/Controls.tsx`, `src/ui/SettingsView.tsx`, `src/ui/useCoach.ts`, `src/ui/styles.css`
-- Test: `src/ui/Orb.test.tsx`, `src/ui/SettingsView.test.tsx` (`@testing-library/react`, jsdom)
-
-**Interfaces:**
-- Consumes: `CoachController`, `CoachView`, `Transcript`, `Settings`, `loadSettings`/`saveSettings`, the factories from Task 7.
-- Produces: `useCoach(): { view: CoachView; entries: readonly Entry[]; controller: CoachController | null }`. It builds the real deps from settings and disposes on unmount.
-
-**Layout (top to bottom):**
-- header "LiveCoach" with a gear icon (toggles SettingsView)
-- Orb
-- the current coach line in large text
-- Mute and Pause buttons
-- scrolling ChatHistory: user bubbles on the right, coach bubbles on the left, a small 🎤/⌨ marker for the source, auto-scroll to the newest
-- Composer: text box (Enter sends) and a 🎤 "talk now" button
-
-**Orb colors and labels:**
-
-| Mode | Color | Label |
-|---|---|---|
-| waitingWake | grey `#9ca3af` | `Say "Hey Coach"` |
-| listening | green `#22c55e` | `Listening…` |
-| coachSpeaking | blue `#3b82f6`, pulsing | `Speaking…` |
-| autoPaused | amber `#f59e0b` | `Paused` |
-| muted | red `#ef4444` | `Muted` |
-
-**Error banners:**
-- `missingApiKey`: "Add your Gemini API key in Settings."
-- `micDenied`: "Allow microphone access" (opens the permission page)
-- `sessionFailed`: "Couldn't reach Gemini. Try again."
-
-- [ ] **Step 1: Write the failing tests**
-  - `Orb shows label and color per mode`: all 5 modes.
-  - `SettingsView saves key and follow-up seconds`: type a key, set 15 s, click Save. `saveSettings` is called with `{ geminiApiKey, followUpWindowMs: 15000 }`. The key input is `type="password"`.
-- [ ] **Step 2:** Run `npx vitest run src/ui`. Expected: FAIL.
-- [ ] **Step 3:** Implement. SettingsView fields: Gemini API key, Picovoice access key, Live model, text model, voice name, follow-up window (seconds), and a "speak replies to typed messages" checkbox, plus the wake-word fallback note from Task 7.
-- [ ] **Step 4:** Run `npx vitest run`. Expected: PASS. Run `npm run build`. Expected: success.
-- [ ] **Step 5:** Commit: `feat: voice-first side panel UI and settings`.
-
-### Task 10: Manual acceptance on facebook.com
+Hardware-bound; manual verification happens in Task 9 with the user.
 
 **Files:**
-- Create: `docs/v0.1-acceptance.md` (results)
+- Create: `src/voice/webSpeechRecognizer.ts`, `src/voice/chromeSpeaker.ts`, `src/voice/sounds.ts`, `src/voice/sileroVad.ts`, `src/voice/porcupineWake.ts`, `src/voice/micPermission.ts`
+- Create: `entrypoints/permission/{index.html,main.ts}`, `entrypoints/audiotest/{index.html,main.ts}`
+- Add: `public/vad/` (vad-web worklet, Silero ONNX, onnxruntime WASM), `public/porcupine/` (params `.pv`; an optional `hey-coach_wasm.ppn`)
 
-- [ ] **Step 1:** Build, load unpacked, enter both keys in Settings, and grant the mic. Use **laptop speakers**.
-- [ ] **Step 2:** Run spec §7 tests 1–7 on facebook.com, plus a Review Focus check: remove the API key and confirm the banner appears. Record pass/fail and the observed time to first audio for test 1 in `docs/v0.1-acceptance.md`.
-- [ ] **Step 3:** For any failure, use superpowers:systematic-debugging, fix it, and re-run the failed test.
-- [ ] **Step 4:** Commit: `docs: v0.1 acceptance results`.
+**Interfaces:** each implements its Task 5 interface. Factories: `createRecognizer(lang)`, `createSpeaker(getVoiceName)`, `playBeep`, `playTick`, `createVad()`, `createWakeWord(accessKey)`, `ensureMicPermission(): Promise<boolean>`.
+
+- [ ] **Step 1:** Recognizer: `webkitSpeechRecognition` with `continuous = true`, `interimResults = true`, `lang` from settings. Emit partials from interim results and finals from `isFinal`. `start()` is idempotent; ignore `InvalidStateError`.
+- [ ] **Step 2:** Speaker: `speechSynthesis` queue. Voice choice: the voice named by `ttsVoiceName` if set, otherwise the first voice whose name contains "Google" and whose lang starts with `en-US`, otherwise any `en` voice. Rate 1.05. `onStart` fires on the first utterance start after idle. `onIdle` fires when the last queued utterance ends. `stop()` calls `cancel()` and fires `onIdle`. Work around Chrome's known bug where `speechSynthesis` stops after ~15 s: utterances are per sentence, so they stay short.
+- [ ] **Step 3:** Sounds: WebAudio sine waves. Beep is 880 Hz for 150 ms; tick is 1320 Hz for 60 ms at lower volume. Both resolve when finished.
+- [ ] **Step 4:** VAD: `MicVAD.new` with local asset paths from `chrome.runtime.getURL('/vad/')`.
+  - `normal`: positive threshold 0.5, min speech ≈ 100 ms
+  - `bargeIn`: 0.85, ≈ 400 ms
+
+  Apply sensitivity in our gate on `onFrameProcessed` probabilities if the library can't change thresholds live.
+- [ ] **Step 5:** Wake word: Porcupine Web with `WebVoiceProcessor`. Use `/porcupine/hey-coach_wasm.ppn` if it exists (check with `fetch`); otherwise use the built-in `Computer` keyword with a `console.warn`. Reject if `accessKey` is empty.
+- [ ] **Step 6:** Mic permission: `navigator.permissions.query({name:'microphone'})`. If the state is not `granted`, open `permission.html` in a tab and resolve false. The permission page calls `getUserMedia({audio:true})` on a button click and shows the result.
+- [ ] **Step 7:** Audio test page with buttons for: VAD log (with a sensitivity toggle), wake-word log, recognizer partial/final log, speak a sample paragraph, beep and tick. Run `npm run build`. Expected: success, and `.output/chrome-mv3` contains `vad/` and `porcupine/` assets. Run `npx tsc --noEmit`. Expected: no errors.
+- [ ] **Step 8:** Commit: `feat: browser voice adapters, permission and audio test pages`.
+
+### Task 8: Side panel UI (layout B) and settings
+
+As in rev 1, with these changes:
+- the Orb has an added **thinking** mode (purple `#a855f7`, label `Thinking…`)
+- the error banner covers the new `CoachError` values. `wakeWordUnavailable`: "Wake word off: add a Picovoice key in Settings. Use the 🎤 button to talk."
+- SettingsView fields: Gemini key, Picovoice key, text model, voice (a dropdown of `speechSynthesis.getVoices()` plus "Auto"), language, follow-up seconds, and "speak replies to typed messages"
+
+Tests: Orb label and color for all 6 modes. SettingsView saves `{ geminiApiKey, followUpWindowMs: 15000 }`, and the key input is a password field. Run `npx vitest run` and `npm run build`. Expected: PASS and success. Commit: `feat: voice-first side panel UI and settings`.
+
+### Task 9: Manual acceptance on facebook.com, with the user
+
+- [ ] **Step 1:** The user loads the unpacked extension, enters the keys, grants the mic, and uses laptop speakers.
+- [ ] **Step 2:** Audio test page: the VAD shows no speech in bargeIn mode while the sample paragraph plays through the speakers. The wake word fires.
+- [ ] **Step 3:** Spec §7 tests 1–7, adapted: test 7 becomes "a long conversation keeps context". Plus the Review Focus checks. Record the results in `docs/v0.1-acceptance.md`.
+- [ ] **Step 4:** Fix failures with superpowers:systematic-debugging, then commit: `docs: v0.1 acceptance results`.
