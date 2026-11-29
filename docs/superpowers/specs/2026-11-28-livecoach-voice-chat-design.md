@@ -1,7 +1,19 @@
 # LiveCoach v0.1: Voice + Text Chat Side Panel (Design)
 
 Date: 2026-11-28
-Status: Draft for approval
+Status: Approved. Amended 2026-11-28 (see Amendment 1).
+
+## Amendment 1 (2026-11-28): Chrome voice instead of Gemini Live, for now
+
+The Task 1 check (`docs/gemini-check.md`) found that the user's free Gemini key has **no Live/voice models**. Text works, and `gemini-3.5-flash-lite` replies in ~0.5 s. **The user chose** to use Chrome's built-in voice now and add the natural voice (Gemini Live) later. This overrides the Gemini Live parts below:
+
+- **Speech to text:** Chrome's Web Speech API (`SpeechRecognition`). It runs only after the wake word (or "talk now") and only while listening. Nothing is captured for recognition in waiting, paused or muted states.
+- **The coach's reply:** Gemini **text** model (`gemini-3.5-flash-lite` by default) through `generateContent` streaming, using the user's free key. The chat history is sent with each call; there is no Live session to reconnect.
+- **Text to speech:** Chrome's `speechSynthesis`, spoken sentence by sentence as the reply streams in, with markdown stripped. The user can pick the voice in Settings; the default is the best available English "Google" voice.
+- **Interruption** still uses local VAD while the coach speaks. It cancels speech and the reply stream, then starts listening.
+- **Unchanged:** wake word "Hey Coach", follow-up window, beep on auto-pause, mute, pause, talk-now, typing and reading, layout B, laptop speakers, single user.
+- **Keep the voice layer swappable** (speech in, reply, speech out) so Gemini Live can replace it later without changing the UI or the listening behaviour.
+- Removed for now: Gemini Live, session resumption, PCM streaming and pre-roll audio, and the separate text fallback (everything is text now).
 
 ## 1. Intent and why
 
