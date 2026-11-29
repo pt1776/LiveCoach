@@ -3,7 +3,10 @@
 ## Product
 - [ ] **Users sign in instead of pasting API keys.** Figure out how users log in (e.g. a LiveCoach account) so they never handle API keys. This likely means a small backend that holds the Gemini key and forwards requests.
 - [ ] Natural cloud voice (Gemini Live or similar) once there's a backend/billing. v0.1 uses the free offline voice.
-- [ ] Next milestone: read the page and point at elements (the original vision).
+- [ ] **v0.2: page awareness for ANY how-to.** Not just UI clicks: writing help (Google Docs), math, coding, any product question.
+  - Context: screenshot of the visible tab (first-class: Docs/Sheets/Figma draw in canvas), selected text, page text, clickable-element list.
+  - Reply: short spoken line + optional on-screen detail (code, math, draft text, copyable) + optional pointer/highlight target.
+  - Privacy: only look at the tab when the user asks; show when the coach is "looking".
 
 ## Size / performance
 - [ ] Extension is ~200 MB unpacked: drop the unused ORT `jsep` WASM Vite emits (21 MB), share one ONNX Runtime between VAD and Kokoro (~15 MB), and ship source maps only in dev.
