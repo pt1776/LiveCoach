@@ -72,3 +72,18 @@ describe('PageAccessBanner', () => {
     expect(container.innerHTML).toBe('');
   });
 });
+
+describe('Markdown safety', () => {
+  it('never loads images from model output (shows the alt text instead)', () => {
+    const { container } = render(<Markdown text={'See ![chart](https://evil.example/?q=secret)'} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toContain('chart');
+  });
+
+  it('opens links in a new tab instead of replacing the panel', () => {
+    const { container } = render(<Markdown text={'Read [the docs](https://example.com/help)'} />);
+    const a = container.querySelector('a')!;
+    expect(a.getAttribute('target')).toBe('_blank');
+    expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+});

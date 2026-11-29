@@ -39,7 +39,22 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} skipHtml components={{ pre: CodeBlock }}>
+      <ReactMarkdown
+        remarkPlugins={[remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        skipHtml
+        components={{
+          pre: CodeBlock,
+          // Never fetch images from model output: a page could use one to leak the conversation.
+          img: ({ alt }) => <span className="md-img-alt">{alt ? `[${alt}]` : '[image]'}</span>,
+          // Links open in a new tab; a plain link would replace the side panel itself.
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          ),
+        }}
+      >
         {text}
       </ReactMarkdown>
     </div>
