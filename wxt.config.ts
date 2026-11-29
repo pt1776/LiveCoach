@@ -9,7 +9,9 @@ export default defineConfig({
   manifest: {
     name: 'LiveCoach',
     description: 'Voice coach that guides you through tasks on any website',
-    permissions: ['sidePanel', 'storage'],
+    permissions: ['sidePanel', 'storage', 'scripting', 'tabs'],
+    // v0.2: read the page, take screenshots, point and fill on any site.
+    host_permissions: ['<all_urls>'],
     action: { default_title: 'Open LiveCoach' },
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
