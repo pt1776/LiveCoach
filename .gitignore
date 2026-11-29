@@ -4,3 +4,5 @@ node_modules/
 .superpowers/
 .env*
 *.log
+stats.html
+web-ext.config.ts
