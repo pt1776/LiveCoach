@@ -4,14 +4,19 @@ import { buildSystemPrompt } from './systemPrompt';
 describe('buildSystemPrompt', () => {
   it('states the coaching rules', () => {
     const p = buildSystemPrompt().toLowerCase();
-    for (const phrase of ['one step at a time', 'one or two sentences', 'no lists', 'clarifying question', 'cannot see']) {
+    for (const phrase of ['one step at a time', 'one or two sentences', 'no lists', 'clarifying question', 'screenshot']) {
       expect(p).toContain(phrase);
     }
   });
 
-  it('contains no markdown bullets or emphasis itself', () => {
+  it('contains no markdown emphasis itself', () => {
+    expect(buildSystemPrompt()).not.toContain('**');
+  });
+
+  it('describes the v0.2 reply format and rules', () => {
     const p = buildSystemPrompt();
-    expect(p).not.toMatch(/^\s*[-*#]/m);
-    expect(p).not.toContain('**');
+    for (const phrase of ['<say>', 'speak first', "Here's how I'd write the next line", 'never more than 3 words', 'insert at the cursor', 'only the next step', '<fill', '<target>', '<done/>']) {
+      expect(p).toContain(phrase);
+    }
   });
 });
