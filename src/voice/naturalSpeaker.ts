@@ -1,5 +1,5 @@
 import { createSpeaker } from './chromeSpeaker';
-import { createKokoroClient } from './kokoroClient';
+import { createKokoroClient, type KokoroPort } from './kokoroClient';
 import { audioElementPlayer, createQueuedSpeaker } from './queuedSpeaker';
 import type { Speaker } from './types';
 
