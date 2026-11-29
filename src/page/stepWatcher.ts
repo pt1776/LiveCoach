@@ -7,19 +7,23 @@ const URL_POLL_MS = 250;
 const BIG_CHANGE_NODES = 30;
 const CHANGE_WINDOW_MS = 1000;
 
-const defaultVisible = (el: Element) => {
-  const r = el.getBoundingClientRect();
-  return r.width > 0 && r.height > 0;
+/** Removed from view by the page (not merely scrolled away): display:none or visibility:hidden on it or an ancestor. */
+const defaultHidden = (el: Element): boolean => {
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    const s = getComputedStyle(n);
+    if (s.display === 'none' || s.visibility === 'hidden') return true;
+  }
+  return false;
 };
 
 export function watchStep(o: {
   target: Element | null;
   onDone: (why: StepDoneReason) => void;
   settleMs?: number;
-  visible?: (el: Element) => boolean;
+  hidden?: (el: Element) => boolean;
 }): () => void {
   const settleMs = o.settleMs ?? 700;
-  const visible = o.visible ?? defaultVisible;
+  const hidden = o.hidden ?? defaultHidden;
   let fired = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -54,7 +58,9 @@ export function watchStep(o: {
     for (const r of records) n += r.addedNodes.length + r.removedNodes.length;
     changes = [...changes.filter((c) => now - c.at < CHANGE_WINDOW_MS), { at: now, n }];
     const total = changes.reduce((sum, c) => sum + c.n, 0);
-    const targetGone = !o.target || !o.target.isConnected || !visible(o.target);
+    // Without an element target, page churn (feeds, ads) says nothing about the step: only navigation counts.
+    if (!o.target) return;
+    const targetGone = !o.target.isConnected || hidden(o.target);
     if (total > BIG_CHANGE_NODES && targetGone) fire('changed');
   });
   observer.observe(document.body, { childList: true, subtree: true });

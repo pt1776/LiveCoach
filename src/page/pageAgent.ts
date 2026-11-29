@@ -45,11 +45,13 @@ export function createPageAgent(o: { send: (m: FromPage) => void; layout?: Layou
         undoLast?.();
         undoLast = null;
         return true;
-      case 'WATCH_STEP':
+      case 'WATCH_STEP': {
         stopWatch?.();
+        stopWatch = null;
+        const target = msg.index ? elementForIndex(msg.index) : null;
+        if (msg.index && !target) return false; // unknown element: don't watch blindly
         stopWatch = watchStep({
-          target: msg.index ? elementForIndex(msg.index) : null,
-          visible: (el) => layout.visible(el),
+          target,
           onDone: (why) => {
             stopWatch = null;
             hidePointer();
@@ -57,6 +59,7 @@ export function createPageAgent(o: { send: (m: FromPage) => void; layout?: Layou
           },
         });
         return true;
+      }
       case 'STOP_WATCH':
         stopWatch?.();
         stopWatch = null;

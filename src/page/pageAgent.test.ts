@@ -59,3 +59,11 @@ describe('page agent', () => {
     expect(document.getElementById(HOST_ID)).toBeNull();
   });
 });
+
+describe('page agent watch target', () => {
+  it('WATCH_STEP with an unknown element index refuses instead of watching blindly', async () => {
+    const agent = createPageAgent({ send: vi.fn(), layout });
+    await agent.handle({ type: 'GET_CONTEXT' });
+    expect(await agent.handle({ type: 'WATCH_STEP', index: 99 })).toBe(false);
+  });
+});

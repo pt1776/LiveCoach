@@ -23,7 +23,7 @@ afterEach(() => {
 describe('watchStep', () => {
   it('fires "clicked" after the page settles when the target (or something inside it) is clicked', () => {
     const onDone = vi.fn();
-    stop = watchStep({ target: document.getElementById('t'), onDone, visible: () => true });
+    stop = watchStep({ target: document.getElementById('t'), onDone });
     document.getElementById('other')!.click();
     vi.advanceTimersByTime(1000);
     expect(onDone).not.toHaveBeenCalled();
@@ -36,7 +36,7 @@ describe('watchStep', () => {
 
   it('fires "navigated" when the URL changes (single-page apps)', () => {
     const onDone = vi.fn();
-    stop = watchStep({ target: null, onDone, visible: () => true });
+    stop = watchStep({ target: null, onDone });
     history.pushState({}, '', '/marketplace/create');
     vi.advanceTimersByTime(250 + 700);
     expect(onDone).toHaveBeenCalledWith('navigated');
@@ -45,7 +45,7 @@ describe('watchStep', () => {
   it('fires "changed" on a big page change when the target is gone', async () => {
     const onDone = vi.fn();
     const target = document.getElementById('t')!;
-    stop = watchStep({ target, onDone, visible: () => true });
+    stop = watchStep({ target, onDone });
     target.remove();
     addNodes(40);
     await flushMutations();
@@ -55,7 +55,7 @@ describe('watchStep', () => {
 
   it('ignores small changes and big changes while the target is still there (feeds, ads)', async () => {
     const onDone = vi.fn();
-    stop = watchStep({ target: document.getElementById('t'), onDone, visible: () => true });
+    stop = watchStep({ target: document.getElementById('t'), onDone });
     addNodes(5);
     await flushMutations();
     addNodes(60); // a feed loading more posts, target still visible
@@ -66,7 +66,7 @@ describe('watchStep', () => {
 
   it('fires only once, and stop() disables it', () => {
     const onDone = vi.fn();
-    stop = watchStep({ target: document.getElementById('t'), onDone, visible: () => true });
+    stop = watchStep({ target: document.getElementById('t'), onDone });
     document.getElementById('t')!.click();
     document.getElementById('t')!.click();
     history.pushState({}, '', '/again');
@@ -74,10 +74,40 @@ describe('watchStep', () => {
     expect(onDone).toHaveBeenCalledTimes(1);
 
     const second = vi.fn();
-    const s2 = watchStep({ target: document.getElementById('t'), onDone: second, visible: () => true });
+    const s2 = watchStep({ target: document.getElementById('t'), onDone: second });
     s2();
     document.getElementById('t')!.click();
     vi.advanceTimersByTime(5000);
     expect(second).not.toHaveBeenCalled();
+  });
+});
+
+describe('watchStep on busy pages', () => {
+  it('with no element target, ignores page churn and only accepts navigation', async () => {
+    const onDone = vi.fn();
+    stop = watchStep({ target: null, onDone });
+    addNodes(80);
+    await flushMutations();
+    vi.advanceTimersByTime(2000);
+    expect(onDone).not.toHaveBeenCalled();
+    history.pushState({}, '', '/next-step');
+    vi.advanceTimersByTime(1000);
+    expect(onDone).toHaveBeenCalledWith('navigated');
+  });
+
+  it('counts a big change only when the target is removed or hidden, not merely scrolled away', async () => {
+    const onDone = vi.fn();
+    const target = document.getElementById('t')!;
+    target.getBoundingClientRect = () => ({ top: -500, bottom: -460, left: 0, right: 100, width: 100, height: 40 }) as DOMRect; // scrolled off-screen
+    stop = watchStep({ target, onDone });
+    addNodes(60);
+    await flushMutations();
+    vi.advanceTimersByTime(2000);
+    expect(onDone).not.toHaveBeenCalled();
+    target.style.display = 'none';
+    addNodes(40);
+    await flushMutations();
+    vi.advanceTimersByTime(1000);
+    expect(onDone).toHaveBeenCalledWith('changed');
   });
 });
