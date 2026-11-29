@@ -13,7 +13,14 @@ export interface Recognizer {
 
 /** The coach's reply, streamed as text chunks. */
 export interface ReplyProvider {
-  stream(o: { systemPrompt: string; history: HistoryTurn[]; userText: string; signal: AbortSignal }): AsyncIterable<string>;
+  stream(o: {
+    systemPrompt: string;
+    history: HistoryTurn[];
+    userText: string;
+    signal: AbortSignal;
+    /** v0.2: page context text and an optional screenshot for this turn. */
+    userContext?: { text: string; imageJpegBase64?: string };
+  }): AsyncIterable<string>;
 }
 
 /** Text to speech, one sentence at a time. */
