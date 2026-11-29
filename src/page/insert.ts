@@ -1,3 +1,4 @@
+import { isSensitiveField } from './context';
 // Types text into the field the user asked about. Writing is inserted at the cursor (never deleting);
 // form values replace. Editors that ignore programmatic input get the text on the clipboard instead.
 
@@ -84,6 +85,7 @@ function insertIntoEditable(el: HTMLElement, text: string, mode: 'insert' | 'rep
 }
 
 export async function insertText(field: Element, text: string, mode: 'insert' | 'replace'): Promise<InsertResult> {
+  if (isSensitiveField(field)) return { ok: false, method: 'failed', reason: 'sensitive field' };
   const url = field.ownerDocument.location?.href ?? '';
   if (needsClipboard(field, url)) {
     try {

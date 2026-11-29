@@ -131,3 +131,20 @@ describe('formatContextForModel', () => {
     expect(text).toMatch(/\[hover\] button "Save"/);
   });
 });
+
+describe('sensitive fields', () => {
+  it('never includes values of password, card, or one-time-code fields, and never offers them as fill targets', () => {
+    document.body.innerHTML = `
+      <label for="u">Email</label><input id="u" value="me@example.com">
+      <label for="p">Password</label><input id="p" type="password" value="hunter2">
+      <input id="cc" autocomplete="cc-number" value="4111111111111111">
+      <input id="otp" autocomplete="one-time-code" value="123456">
+      <input id="cvv" name="cvv" value="999">`;
+    (document.getElementById('p') as HTMLInputElement).focus();
+    const ctx = collectContext(document, document.getElementById('cc'), layout);
+    const text = formatContextForModel(ctx);
+    for (const secret of ['hunter2', '4111111111111111', '123456', '999']) expect(text).not.toContain(secret);
+    expect(text).toContain('me@example.com');
+    expect(ctx.focused).toBeNull();
+  });
+});

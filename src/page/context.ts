@@ -112,12 +112,24 @@ function labelOf(el: Element): string {
     clean(el.getAttribute('placeholder')) ||
     clean(el.getAttribute('title')) ||
     clean(el.getAttribute('alt')) ||
-    clean((el as HTMLInputElement).value) ||
+    clean(valueOf(el)) ||
     clean(el.textContent)
   );
 }
 
+const SENSITIVE_AUTOCOMPLETE = /^(cc-|one-time-code|current-password|new-password)/i;
+const SENSITIVE_NAME = /pass(word|code)?|pwd|cvv|cvc|csc|ssn|pin\b/i;
+
+/** Passwords, card numbers, security codes: their values never leave the page, and the coach never fills them. */
+export function isSensitiveField(el: Element): boolean {
+  if (el instanceof HTMLInputElement && el.type === 'password') return true;
+  const autocomplete = el.getAttribute('autocomplete') ?? '';
+  if (autocomplete.split(/\s+/).some((t) => SENSITIVE_AUTOCOMPLETE.test(t))) return true;
+  return SENSITIVE_NAME.test(`${el.getAttribute('name') ?? ''} ${el.id}`);
+}
+
 function valueOf(el: Element): string | undefined {
+  if (isSensitiveField(el)) return undefined;
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.value;
   return undefined;
 }
@@ -160,6 +172,7 @@ function fieldKind(el: Element, url: string): FieldKind | null {
 }
 
 function describeField(el: Element, url: string): FieldDesc | null {
+  if (isSensitiveField(el)) return null;
   const kind = fieldKind(el, url);
   if (!kind) return null;
   const value = valueOf(el) ?? (kind === 'contenteditable' ? el.textContent ?? '' : '');

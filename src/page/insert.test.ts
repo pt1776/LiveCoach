@@ -119,3 +119,14 @@ describe('insertText keeps the user cursor in contenteditable', () => {
     expect(el.textContent).toBe('Hello, world');
   });
 });
+
+describe('sensitive fields', () => {
+  it('refuses to type into password or card fields', async () => {
+    document.body.innerHTML = '<input id="p" type="password"><input id="c" autocomplete="cc-number">';
+    for (const id of ['p', 'c']) {
+      const r = await insertText(document.getElementById(id)!, 'x', 'replace');
+      expect(r).toMatchObject({ ok: false, method: 'failed' });
+      expect((document.getElementById(id) as HTMLInputElement).value).toBe('');
+    }
+  });
+});
