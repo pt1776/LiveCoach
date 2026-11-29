@@ -16,8 +16,8 @@ describe('Transcript', () => {
     t.finalize('coach');
     t.appendPartial('coach', 'voice', 'Two.');
     expect(t.entries()).toHaveLength(2);
-    expect(t.entries()[0].final).toBe(true);
-    expect(t.entries()[1].final).toBe(false);
+    expect(t.entries()[0]?.final).toBe(true);
+    expect(t.entries()[1]?.final).toBe(false);
   });
 
   it('interleaved roles keep separate open entries', () => {

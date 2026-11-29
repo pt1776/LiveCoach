@@ -1,0 +1,42 @@
+// The swappable voice layer. Gemini Live can later replace Recognizer + ReplyProvider + Speaker
+// without changing the controller's listening behaviour or the UI.
+import type { HistoryTurn } from '../core/transcript';
+
+/** Speech to text. */
+export interface Recognizer {
+  start(): void;
+  stop(): void;
+  onPartial(cb: (text: string) => void): void;
+  onFinal(cb: (text: string) => void): void;
+  onError(cb: (code: string) => void): void;
+}
+
+/** The coach's reply, streamed as text chunks. */
+export interface ReplyProvider {
+  stream(o: { systemPrompt: string; history: HistoryTurn[]; userText: string; signal: AbortSignal }): AsyncIterable<string>;
+}
+
+/** Text to speech, one sentence at a time. */
+export interface Speaker {
+  speak(sentence: string): void;
+  stop(): void;
+  /** Fires when speech starts after being idle. */
+  onStart(cb: () => void): void;
+  /** Fires when the queue has drained (or after stop()). */
+  onIdle(cb: () => void): void;
+}
+
+/** Local voice activity detection. */
+export interface Vad {
+  start(cb: { onSpeechStart(): void; onSpeechEnd(): void }): Promise<void>;
+  setSensitivity(mode: 'normal' | 'bargeIn'): void;
+  stop(): void;
+}
+
+/** Local wake word detection. */
+export interface WakeWord {
+  start(onWake: () => void): Promise<void>;
+  stop(): void;
+}
+
+export type PlaySound = () => Promise<void>;

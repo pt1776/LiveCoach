@@ -56,10 +56,7 @@ export class Transcript {
   }
 
   private openEntry(role: Role): Entry | undefined {
-    for (let i = this.list.length - 1; i >= 0; i--) {
-      if (this.list[i].role === role && !this.list[i].final) return this.list[i];
-    }
-    return undefined;
+    return this.list.findLast((e) => e.role === role && !e.final);
   }
 
   private replace(id: string, next: Entry): void {
