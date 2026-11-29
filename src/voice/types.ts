@@ -24,6 +24,8 @@ export interface Speaker {
   onStart(cb: () => void): void;
   /** Fires when the queue has drained (or after stop()). */
   onIdle(cb: () => void): void;
+  /** Optional: fires if the natural voice fails and speech falls back to another voice. */
+  onError?(cb: (err: Error) => void): void;
 }
 
 /** Local voice activity detection. */

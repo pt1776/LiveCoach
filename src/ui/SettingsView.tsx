@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { BUILD_GEMINI_KEY } from '../core/envKey';
 import type { Settings } from '../core/settings';
+import { KOKORO_VOICES } from '../voice/kokoroVoices';
 
 interface Props {
   initial: Settings;
@@ -40,13 +41,30 @@ export function SettingsView({ initial, voices, onSave, onClose }: Props) {
       <input id="model" value={s.textModel} onChange={(e) => set('textModel', e.target.value.trim())} />
 
       <label htmlFor="voice">Voice</label>
-      <select id="voice" value={s.ttsVoiceName} onChange={(e) => set('ttsVoiceName', e.target.value)}>
-        <option value="">Auto (best English voice)</option>
-        {voices.map((v) => (
-          <option key={v} value={v}>
-            {v}
-          </option>
-        ))}
+      <select
+        id="voice"
+        value={s.kokoroVoice ? `kokoro:${s.kokoroVoice}` : `chrome:${s.ttsVoiceName}`}
+        onChange={(e) => {
+          const [engine, ...rest] = e.target.value.split(':');
+          const name = rest.join(':');
+          setS((prev) => (engine === 'kokoro' ? { ...prev, kokoroVoice: name } : { ...prev, kokoroVoice: '', ttsVoiceName: name }));
+        }}
+      >
+        <optgroup label="Natural (offline)">
+          {KOKORO_VOICES.map((v) => (
+            <option key={v.id} value={`kokoro:${v.id}`}>
+              {v.label}
+            </option>
+          ))}
+        </optgroup>
+        <optgroup label="Chrome voices">
+          <option value="chrome:">Chrome: auto (best English voice)</option>
+          {voices.map((v) => (
+            <option key={v} value={`chrome:${v}`}>
+              Chrome: {v}
+            </option>
+          ))}
+        </optgroup>
       </select>
 
       <label htmlFor="lang">Language</label>

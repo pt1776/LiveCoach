@@ -30,8 +30,11 @@ class FakeSpeaker implements Speaker {
     if (!this.busy) { this.busy = true; this.s?.(); }
   });
   stop = vi.fn(() => { if (this.busy) { this.busy = false; this.i?.(); } });
+  private e?: (err: Error) => void;
   onStart(cb: () => void) { this.s = cb; }
   onIdle(cb: () => void) { this.i = cb; }
+  onError(cb: (err: Error) => void) { this.e = cb; }
+  fail(err: Error) { this.e?.(err); }
   finish() { this.busy = false; this.i?.(); }
 }
 
@@ -520,5 +523,12 @@ describe('CoachController', () => {
     expect(view.mode).toBe('autoPaused');
     await vi.advanceTimersByTimeAsync(1000);
     expect(view.mode).toBe('waitingWake');
+  });
+
+  it("shows a note when the natural voice fails and Chrome's voice takes over", async () => {
+    await make();
+    deps.speaker.fail(new Error('wasm blocked'));
+    expect(view.error).toBe('voiceFallback');
+    expect(view.errorDetail).toBe('wasm blocked');
   });
 });

@@ -1,7 +1,9 @@
 export interface Settings {
   geminiApiKey: string;
   textModel: string;
-  /** '' means pick the best available English voice automatically. */
+  /** Natural offline voice (Kokoro), e.g. 'af_heart'. '' = use a Chrome voice instead. */
+  kokoroVoice: string;
+  /** Chrome voice used when kokoroVoice is '' (or as fallback). '' = best available English voice. */
   ttsVoiceName: string;
   speechLang: string;
   followUpWindowMs: number;
@@ -11,6 +13,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   geminiApiKey: '',
   textModel: 'gemini-3.5-flash-lite',
+  kokoroVoice: 'af_heart',
   ttsVoiceName: '',
   speechLang: 'en-US',
   followUpWindowMs: 12000,

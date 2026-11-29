@@ -13,14 +13,16 @@
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
     "postinstall": "wxt prepare",
-    "copy-assets": "node scripts/copy-assets.mjs && node scripts/extract-vosk-worker.mjs && node scripts/fetch-vosk-model.mjs",
+    "copy-assets": "node scripts/copy-assets.mjs && node scripts/extract-vosk-worker.mjs && node scripts/fetch-vosk-model.mjs && node scripts/fetch-kokoro.mjs",
     "predev": "npm run copy-assets",
     "prebuild": "npm run copy-assets",
     "test": "vitest run"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@huggingface/transformers": "^3.8.1",
     "@ricky0123/vad-web": "^0.0.31",
+    "kokoro-js": "^1.2.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "vosk-browser": "^0.0.8"

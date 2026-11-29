@@ -54,6 +54,8 @@ function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachE
           Speech detection failed to start{detail ? ` (${detail})` : ''}. <button className="link" onClick={onRetry}>Retry</button>
         </div>
       );
+    case 'voiceFallback':
+      return <div className="banner banner--info">The natural voice couldn't run{detail ? ` (${detail})` : ''}, so Chrome's voice is speaking instead.</div>;
     case 'replyFailed':
       return <div className="banner">Couldn't reach Gemini. Try again.</div>;
     case 'recognitionFailed':

@@ -26,7 +26,7 @@ export interface CoachDeps {
   micPermission: () => Promise<boolean>;
 }
 
-export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'wakeWordUnavailable' | 'voiceEngineFailed' | null;
+export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'wakeWordUnavailable' | 'voiceEngineFailed' | 'voiceFallback' | null;
 
 export interface CoachView {
   mode: Mode;
@@ -80,6 +80,10 @@ export class CoachController {
     deps.speaker.onIdle(() => {
       this.speakerBusy = false;
       this.maybeTurnDone();
+    });
+    deps.speaker.onError?.((err) => {
+      console.warn('[voice] natural voice failed; using Chrome voice', err);
+      if (!this.view.error) this.setView({ error: 'voiceFallback', errorDetail: err.message });
     });
   }
 

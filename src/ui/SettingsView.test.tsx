@@ -26,4 +26,14 @@ describe('SettingsView', () => {
     expect(screen.queryByLabelText(/Picovoice/i)).toBeNull();
     expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1);
   });
+
+  it('offers natural Kokoro voices first and can switch to a Chrome voice', async () => {
+    const onSave = vi.fn();
+    render(<SettingsView initial={DEFAULT_SETTINGS} voices={['Google US English']} onSave={onSave} onClose={() => {}} />);
+    const voice = screen.getByLabelText('Voice') as HTMLSelectElement;
+    expect(voice.value).toBe('kokoro:af_heart');
+    await userEvent.selectOptions(voice, 'chrome:Google US English');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ kokoroVoice: '', ttsVoiceName: 'Google US English' }));
+  });
 });

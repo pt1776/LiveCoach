@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CoachController, type CoachView } from '../controller/coachController';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from '../core/settings';
 import { Transcript, type Entry } from '../core/transcript';
-import { createSpeaker } from '../voice/chromeSpeaker';
 import { GeminiReplyProvider } from '../voice/geminiReply';
 import { ensureMicPermission } from '../voice/micPermission';
 import { createVad } from '../voice/sileroVad';
 import { playBeep, playTick } from '../voice/sounds';
 import { createRecognizer } from '../voice/webSpeechRecognizer';
 import { createWakeWord } from '../voice/voskWake';
+import { createVoice } from '../voice/naturalSpeaker';
 
 const INITIAL_VIEW: CoachView = { mode: 'waitingWake', currentCoachLine: '', interimUser: '', error: null };
 
@@ -38,7 +38,7 @@ export function useCoach() {
         transcript,
         reply: new GeminiReplyProvider(getSettings),
         recognizer: createRecognizer(() => getSettings().speechLang),
-        speaker: createSpeaker(() => getSettings().ttsVoiceName, () => getSettings().speechLang),
+        speaker: createVoice(getSettings),
         vad: createVad(),
         wake: createWakeWord(),
         beep: playBeep,
