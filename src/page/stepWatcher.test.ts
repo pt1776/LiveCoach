@@ -111,3 +111,49 @@ describe('watchStep on busy pages', () => {
     expect(onDone).toHaveBeenCalledWith('changed');
   });
 });
+
+describe('watchStep on a text field', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<main><input id="q" placeholder="Search Marketplace"><textarea id="ta"></textarea></main>';
+  });
+
+  it('clicking into the field to type is not the end of the step', () => {
+    const onDone = vi.fn();
+    stop = watchStep({ target: document.getElementById('q'), onDone });
+    document.getElementById('q')!.click();
+    vi.advanceTimersByTime(3000);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('pressing Enter in the field ends the step', () => {
+    const onDone = vi.fn();
+    const q = document.getElementById('q') as HTMLInputElement;
+    stop = watchStep({ target: q, onDone });
+    q.value = 'Honda Pilot';
+    q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    vi.advanceTimersByTime(700);
+    expect(onDone).toHaveBeenCalledWith('submitted');
+  });
+
+  it('leaving the field after typing ends the step; leaving it empty does not', () => {
+    const onDone = vi.fn();
+    const q = document.getElementById('q') as HTMLInputElement;
+    stop = watchStep({ target: q, onDone });
+    q.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    vi.advanceTimersByTime(2000);
+    expect(onDone).not.toHaveBeenCalled();
+    q.value = 'Honda Pilot';
+    q.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    vi.advanceTimersByTime(700);
+    expect(onDone).toHaveBeenCalledWith('typed');
+  });
+
+  it('Enter in a multi-line field is just a new line', () => {
+    const onDone = vi.fn();
+    const ta = document.getElementById('ta') as HTMLTextAreaElement;
+    stop = watchStep({ target: ta, onDone });
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    vi.advanceTimersByTime(2000);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+});

@@ -19,4 +19,8 @@ describe('buildSystemPrompt', () => {
       expect(p).toContain(phrase);
     }
   });
+
+  it('tells the model not to repeat an unfinished step word for word', () => {
+    expect(buildSystemPrompt()).toContain('do not repeat it word for word');
+  });
 });
