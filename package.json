@@ -13,7 +13,7 @@
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
     "postinstall": "wxt prepare",
-    "copy-assets": "node scripts/copy-assets.mjs && node scripts/extract-vosk-worker.mjs && node scripts/fetch-vosk-model.mjs && node scripts/fetch-kokoro.mjs",
+    "copy-assets": "node scripts/copy-assets.mjs && node scripts/extract-vosk-worker.mjs && node scripts/fetch-vosk-model.mjs",
     "predev": "npm run copy-assets",
     "prebuild": "npm run copy-assets",
     "test": "vitest run",

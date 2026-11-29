@@ -12,7 +12,7 @@ describe('settings', () => {
     expect(s.speakTypedReplies).toBe(true);
     expect(s.textModel).toBe('gemini-3.5-flash-lite');
     expect(s.speechLang).toBe('en-US');
-    expect(s.kokoroVoice).toBe('af_heart');
+    expect(s.kokoroVoice).toBe(''); // Chrome voice for now
     expect(Object.keys(s)).not.toContain('picovoiceAccessKey');
   });
 

@@ -2,7 +2,10 @@
 
 ## Product
 - [ ] **Users sign in instead of pasting API keys.** Figure out how users log in (e.g. a LiveCoach account) so they never handle API keys. This likely means a small backend that holds the Gemini key and forwards requests.
-- [ ] Natural cloud voice (Gemini Live or similar) once there's a backend/billing. v0.1 uses the free offline voice.
+- [ ] **Natural voice (parked 2026-11-29; the coach uses Chrome's voice for now).**
+  - Kokoro-82M (q8, ONNX, single-threaded WASM in the extension) took **16–22 s per sentence** on the user's Intel laptop, far too slow.
+  - The code is kept: `src/voice/naturalSpeaker.ts`, `kokoro.worker.ts`, `kokoroClient.ts`, `queuedSpeaker.ts` and `scripts/fetch-kokoro.mjs`. It is not wired in and not bundled.
+  - Options to try: Kokoro on **WebGPU** (fp16/fp32 model, ~160–330 MB) with a "first sentence over 3 s means fall back to Chrome" safety net; **Piper** (fast on CPU, less natural); or a cloud voice once there's a backend.
 - [ ] **v0.2: page awareness for ANY how-to.** Not just UI clicks: writing help (Google Docs), math, coding, any product question.
   - Context: screenshot of the visible tab (first-class: Docs/Sheets/Figma draw in canvas), selected text, page text, clickable-element list.
   - Reply: short spoken line + optional on-screen detail (code, math, draft text, copyable) + optional pointer/highlight target.

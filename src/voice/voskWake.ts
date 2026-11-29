@@ -83,7 +83,6 @@ export function createWakeWord(): WakeWord {
         };
         r.on('partialresult', (m) => {
           const partial = (m as { result: { partial: string } }).result.partial;
-          if (partial) console.debug('[wake] partial:', partial);
           check(partial);
         });
         r.on('result', (m) => {

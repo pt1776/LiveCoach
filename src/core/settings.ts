@@ -13,7 +13,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   geminiApiKey: '',
   textModel: 'gemini-3.5-flash-lite',
-  kokoroVoice: 'af_heart',
+  kokoroVoice: '', // natural voice parked: too slow on CPU (see docs/TODO.md)
   ttsVoiceName: '',
   speechLang: 'en-US',
   followUpWindowMs: 12000,

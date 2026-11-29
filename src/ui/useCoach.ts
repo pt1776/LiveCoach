@@ -8,7 +8,7 @@ import { createVad } from '../voice/sileroVad';
 import { playBeep, playTick } from '../voice/sounds';
 import { createRecognizer } from '../voice/webSpeechRecognizer';
 import { createWakeWord } from '../voice/voskWake';
-import { createVoice } from '../voice/naturalSpeaker';
+import { createSpeaker } from '../voice/chromeSpeaker';
 import { createTabBridge, type TabBridge } from '../page/tabBridge';
 
 let sharedBridge: TabBridge | null = null; // one message listener per panel
@@ -41,7 +41,8 @@ export function useCoach() {
         transcript,
         reply: new GeminiReplyProvider(getSettings),
         recognizer: createRecognizer(() => getSettings().speechLang),
-        speaker: createVoice(getSettings),
+        // Chrome's voice only for now; the Kokoro natural voice (src/voice/naturalSpeaker.ts) is parked.
+        speaker: createSpeaker(() => getSettings().ttsVoiceName, () => getSettings().speechLang),
         vad: createVad(),
         wake: createWakeWord(),
         beep: playBeep,

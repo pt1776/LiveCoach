@@ -27,12 +27,13 @@ describe('SettingsView', () => {
     expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1);
   });
 
-  it('offers natural Kokoro voices first and can switch to a Chrome voice', async () => {
+  it('offers Chrome voices only for now (the natural voice is too slow on CPU)', async () => {
     const onSave = vi.fn();
     render(<SettingsView initial={DEFAULT_SETTINGS} voices={['Google US English']} onSave={onSave} onClose={() => {}} />);
     const voice = screen.getByLabelText('Voice') as HTMLSelectElement;
-    expect(voice.value).toBe('kokoro:af_heart');
-    await userEvent.selectOptions(voice, 'chrome:Google US English');
+    expect(voice.value).toBe('');
+    expect(Array.from(voice.options).map((o) => o.textContent)).toEqual(['Auto (best English voice)', 'Google US English']);
+    await userEvent.selectOptions(voice, 'Google US English');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ kokoroVoice: '', ttsVoiceName: 'Google US English' }));
   });
