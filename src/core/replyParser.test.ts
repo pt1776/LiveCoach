@@ -56,3 +56,26 @@ describe('ReplyStreamParser', () => {
     expect(spoken.join('')).toBe('Done.');
   });
 });
+
+describe('ReplyStreamParser robustness', () => {
+  it('ends the spoken part at the next tag when </say> is missing', () => {
+    const { spoken, reply } = feed(['<say>Hi.<show>$$x$$</show><target>12|Click</target>']);
+    expect(spoken.join('')).toBe('Hi.');
+    expect(reply.say).toBe('Hi.');
+    expect(reply.show).toBe('$$x$$');
+    expect(reply.target).toMatchObject({ kind: 'element', index: 12 });
+  });
+
+  it('still finds <say> when another tag comes first', () => {
+    const { reply } = feed(['<kind>ui</kind><say>Click Sell.</say><target>3|Click</target>']);
+    expect(reply.say).toBe('Click Sell.');
+    expect(reply.kind).toBe('ui');
+  });
+
+  it('ignores a code fence wrapped around the whole reply', () => {
+    const { spoken, reply } = feed(['```xml\n<say>Open the', ' menu.</say><kind>ui</kind>\n```']);
+    expect(spoken.join('')).toBe('Open the menu.');
+    expect(reply.say).toBe('Open the menu.');
+    expect(reply.kind).toBe('ui');
+  });
+});
