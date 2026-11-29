@@ -74,3 +74,19 @@ describe('pointer overlay', () => {
     expect(hand().classList.contains('still')).toBe(true);
   });
 });
+
+describe('pointer near the right edge', () => {
+  it('flips to point from the left so the hand and caption stay on screen', () => {
+    const el = rectEl({ left: 1100, top: 20, width: 80, height: 32 }); // e.g. an avatar menu, viewport is 1200 wide
+    showPointer(el, 'Click here');
+    expect(hand().textContent).toBe('👉');
+    expect(hand().style.left).toBe('1064px'); // 1100 - 4 - 32
+    expect(caption().classList.contains('left')).toBe(true);
+  });
+
+  it('flips for screen positions near the right edge too, and keeps the hand inside the viewport vertically', () => {
+    showPointer({ x: 1180, y: 2 }, 'This');
+    expect(hand().textContent).toBe('👉');
+    expect(parseInt(hand().style.top, 10)).toBeGreaterThanOrEqual(0);
+  });
+});
