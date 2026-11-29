@@ -1,0 +1,71 @@
+:root {
+  --bg: #ffffff;
+  --fg: #111827;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --user: #2563eb;
+  --coach: #f3f4f6;
+  --accent: #2563eb;
+  color-scheme: light dark;
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111318; --fg: #e5e7eb; --muted: #9ca3af; --line: #262a33; --coach: #1f232b; }
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; background: var(--bg); color: var(--fg); }
+
+.panel { display: flex; flex-direction: column; height: 100%; }
+.header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 650; letter-spacing: 0.2px; }
+
+button { font: inherit; color: inherit; cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+.icon-btn { background: none; border: 0; font-size: 18px; width: 34px; height: 34px; border-radius: 50%; }
+.icon-btn:hover:not(:disabled) { background: var(--coach); }
+
+.stage { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 14px 12px; border-bottom: 1px solid var(--line); }
+.orb-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.orb {
+  width: 76px; height: 76px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--orb) 55%, white), var(--orb));
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--orb) 22%, transparent);
+  transition: background 200ms, box-shadow 200ms;
+}
+.orb--listening { animation: breathe 1.6s ease-in-out infinite; }
+.orb--coachSpeaking { animation: pulse 0.9s ease-in-out infinite; }
+.orb--thinking { animation: breathe 0.8s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--orb) 14%, transparent); } }
+@keyframes pulse { 50% { transform: scale(1.06); box-shadow: 0 0 0 16px color-mix(in srgb, var(--orb) 12%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .orb { animation: none !important; } }
+.orb-label { font-size: 12px; color: var(--muted); }
+.coach-line { margin: 4px 0 2px; font-size: 17px; font-weight: 550; text-align: center; min-height: 1.45em; }
+.controls { display: flex; gap: 8px; }
+.pill { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 4px 12px; font-size: 12px; }
+.pill--on { background: #ef4444; border-color: #ef4444; color: #fff; }
+
+.banner { margin: 8px 10px 0; padding: 8px 10px; border-radius: 8px; background: #fef3c7; color: #78350f; font-size: 13px; }
+.banner--info { background: #e0f2fe; color: #075985; }
+.link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; font-weight: 600; }
+
+.history { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.history-empty { color: var(--muted); text-align: center; margin-top: 18px; font-size: 13px; }
+.bubble { max-width: 86%; padding: 7px 10px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+.bubble--user { align-self: flex-end; background: var(--user); color: #fff; border-bottom-right-radius: 4px; }
+.bubble--coach { align-self: flex-start; background: var(--coach); border-bottom-left-radius: 4px; }
+.bubble--interim { opacity: 0.6; font-style: italic; }
+.bubble-src { font-size: 10px; margin-right: 6px; opacity: 0.7; }
+
+.composer { display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
+.composer input { flex: 1; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
+.composer input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.settings { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; overflow-y: auto; }
+.settings h2 { margin: 0 0 6px; font-size: 16px; }
+.settings label { margin-top: 8px; font-weight: 550; font-size: 13px; }
+.settings input, .settings select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
+.settings small { color: var(--muted); font-size: 12px; }
+.settings .check { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+.settings-actions { display: flex; gap: 8px; margin-top: 14px; }
+.settings-actions button { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
+.settings-actions .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
