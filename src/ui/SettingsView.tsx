@@ -59,7 +59,7 @@ export function SettingsView({ initial, voices, onSave, onClose }: Props) {
       <label htmlFor="lang">Language</label>
       <input id="lang" value={s.speechLang} onChange={(e) => set('speechLang', e.target.value.trim())} />
 
-      <label htmlFor="followUp">Follow-up window (seconds)</label>
+      <label htmlFor="followUp">Stop listening after silence (seconds)</label>
       <input id="followUp" type="number" min={3} max={120} value={secs} onChange={(e) => setSecs(e.target.value)} />
 
       <label className="check">

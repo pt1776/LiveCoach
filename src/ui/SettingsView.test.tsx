@@ -14,7 +14,7 @@ describe('SettingsView', () => {
     const key = screen.getByLabelText('Gemini API key') as HTMLInputElement;
     expect(key.type).toBe('password');
     await userEvent.type(key, 'abc123');
-    const secs = screen.getByLabelText('Follow-up window (seconds)') as HTMLInputElement;
+    const secs = screen.getByLabelText('Stop listening after silence (seconds)') as HTMLInputElement;
     await userEvent.clear(secs);
     await userEvent.type(secs, '15');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));

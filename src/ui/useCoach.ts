@@ -4,16 +4,14 @@ import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from '../
 import { Transcript, type Entry } from '../core/transcript';
 import { GeminiReplyProvider } from '../voice/geminiReply';
 import { ensureMicPermission } from '../voice/micPermission';
-import { createVad } from '../voice/sileroVad';
 import { playBeep, playTick } from '../voice/sounds';
 import { createRecognizer } from '../voice/webSpeechRecognizer';
-import { createWakeWord } from '../voice/voskWake';
 import { createSpeaker } from '../voice/chromeSpeaker';
 import { createTabBridge, type TabBridge } from '../page/tabBridge';
 
 let sharedBridge: TabBridge | null = null; // one message listener per panel
 
-const INITIAL_VIEW: CoachView = { mode: 'waitingWake', currentCoachLine: '', interimUser: '', error: null, pendingFill: null, canUndoFill: false, pageAccess: 'ok' };
+const INITIAL_VIEW: CoachView = { mode: 'idle', currentCoachLine: '', interimUser: '', error: null, pendingFill: null, canUndoFill: false, pageAccess: 'ok' };
 
 /** Owns the controller for the panel's lifetime and exposes its view, the chat history and settings. */
 export function useCoach() {
@@ -22,7 +20,7 @@ export function useCoach() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [view, setView] = useState<CoachView>(INITIAL_VIEW);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
-  const [generation, setGeneration] = useState(0); // bump to rebuild the controller (retry / settings saved)
+  const [generation, setGeneration] = useState(0); // bump to rebuild the controller (settings saved)
   const controllerRef = useRef<CoachController | null>(null);
 
   useEffect(() => transcript.subscribe(() => setEntries(transcript.entries())), [transcript]);
@@ -43,8 +41,6 @@ export function useCoach() {
         recognizer: createRecognizer(() => getSettings().speechLang),
         // Chrome's voice only for now; the Kokoro natural voice (src/voice/naturalSpeaker.ts) is parked.
         speaker: createSpeaker(() => getSettings().ttsVoiceName, () => getSettings().speechLang),
-        vad: createVad(),
-        wake: createWakeWord(),
         beep: playBeep,
         tick: playTick,
         micPermission: ensureMicPermission,
@@ -54,7 +50,7 @@ export function useCoach() {
       });
       controllerRef.current = controller;
       controller.subscribe(setView);
-      await controller.start();
+      // The mic stays off until the user presses the mic button.
     })().catch((err) => console.error('LiveCoach failed to start', err));
     return () => {
       cancelled = true;
@@ -70,7 +66,6 @@ export function useCoach() {
     setGeneration((g) => g + 1);
   }, []);
 
-  const retry = useCallback(() => setGeneration((g) => g + 1), []);
 
-  return { view, entries, settings, controller: controllerRef, save, retry };
+  return { view, entries, settings, controller: controllerRef, save };
 }

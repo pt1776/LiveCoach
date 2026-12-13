@@ -9,7 +9,7 @@ import { formatContextForModel, type PageContext } from '../page/context';
 import { shouldSendScreenshot } from '../page/screenshotPolicy';
 import type { TabBridge } from '../page/tabBridge';
 import { classifyReplyError, type ReplyErrorKind } from '../voice/replyErrors';
-import type { PlaySound, Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
+import type { PlaySound, Recognizer, ReplyProvider, Speaker } from '../voice/types';
 
 /** UI tasks auto-advance at most this many steps in a row without the user asking. */
 export const MAX_AUTO_STEPS = 8;
@@ -18,8 +18,6 @@ export const AUTO_STEP_PROMPT = "I did that. What's next?";
 
 /** Wait this long after Chrome's last final segment before answering, so short pauses don't cut the user off. */
 export const FINAL_DEBOUNCE_MS = 800;
-/** Ignore barge-in this long after the coach starts talking (its first syllables hitting the mic). */
-export const BARGE_IN_GRACE_MS = 250;
 /** Never wait longer than this for the auto-pause beep. */
 export const BEEP_TIMEOUT_MS = 1000;
 
@@ -29,10 +27,9 @@ export interface CoachDeps {
   reply: ReplyProvider;
   recognizer: Recognizer;
   speaker: Speaker;
-  vad: Vad;
-  wake: WakeWord;
   beep: PlaySound;
   tick: PlaySound;
+  /** Checked each time the mic button is pressed (the mic is off otherwise). */
   micPermission: () => Promise<boolean>;
   /** v0.2: the active tab (context, screenshot, pointer, fill, step watching). */
   bridge: TabBridge;
@@ -49,7 +46,7 @@ interface PendingFill {
   replace: boolean;
 }
 
-export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'wakeWordUnavailable' | 'voiceEngineFailed' | 'voiceFallback' | null;
+export type CoachError = ReplyErrorKind | 'micDenied' | 'recognitionFailed' | 'voiceFallback' | null;
 
 export interface CoachView {
   mode: Mode;
@@ -66,14 +63,12 @@ export interface CoachView {
   pageAccess: 'ok' | 'none';
 }
 
-/** Errors that a new turn clears. Mic, engine and wake-word problems stay until fixed. */
+/** Errors that a new turn clears. Mic and voice problems stay until fixed. */
 const TRANSIENT_ERRORS: CoachError[] = ['missingApiKey', 'invalidApiKey', 'quota', 'modelNotFound', 'replyFailed', 'recognitionFailed'];
 
 interface Turn {
   abort: AbortController;
   streamDone: boolean;
-  /** false when a typed message was sent while idle: don't open the mic afterwards. */
-  listenAfter: boolean;
 }
 
 /** Runs the listening state machine's effects against the voice adapters. */
@@ -99,17 +94,8 @@ export class CoachController {
   private pendingFinal = '';
   private turn: Turn | null = null;
   private speakerBusy = false;
-  private coachSpeakSince = 0;
   private disposed = false;
-
-  private readonly vadCallbacks = {
-    onSpeechStart: () => {
-      if (this.state.mode === 'coachSpeaking' && Date.now() - this.coachSpeakSince < BARGE_IN_GRACE_MS) return;
-      this.deferredStep = false; // the user is talking: don't auto-advance over them
-      this.dispatch({ type: 'SPEECH_START' });
-    },
-    onSpeechEnd: () => this.dispatch({ type: 'SPEECH_END' }),
-  };
+  private micRequest = 0; // bumps on every mic press, so a slow permission check can't act on a stale press
 
   constructor(private deps: CoachDeps) {
     deps.recognizer.onPartial((text) => this.onUserPartial(text));
@@ -129,49 +115,52 @@ export class CoachController {
     });
   }
 
-  async start(): Promise<void> {
-    const granted = await this.deps.micPermission();
-    console.info('[coach] mic permission', granted ? 'granted' : 'NOT granted');
-    if (!granted) {
-      this.setView({ error: 'micDenied' });
-      return;
-    }
-    await this.micOn();
-  }
-
   dispatch(e: ListenEvent): void {
     if (this.disposed) return;
     const { state, effects } = transition(this.state, e);
-    const changed = state.mode !== this.state.mode || state.userSpeaking !== this.state.userSpeaking;
+    const changed = state.mode !== this.state.mode;
     this.state = state;
-    if ((e.type === 'WAKE' || e.type === 'TALK_NOW') && changed) this.clearTransientError();
+    if (e.type === 'TALK_NOW' && changed) this.clearTransientError();
     this.setView({ mode: state.mode });
     for (const effect of effects) this.run(effect, e);
   }
 
-  talkNow(): void {
+  /** The mic button: listen for one question, or stop listening if already listening. */
+  async talkNow(): Promise<void> {
+    const req = ++this.micRequest;
+    if (this.state.mode === 'listening') {
+      this.dispatch({ type: 'STOP_LISTENING' });
+      return;
+    }
+    const granted = await this.deps.micPermission();
+    if (this.disposed || req !== this.micRequest) return;
+    if (!granted) {
+      console.info('[coach] mic permission NOT granted');
+      this.setView({ error: 'micDenied' });
+      return;
+    }
+    if (this.view.error === 'micDenied') this.setView({ error: null, errorDetail: undefined });
+    this.deferredStep = false; // the user wants to talk: don't auto-advance over them
     this.dispatch({ type: 'TALK_NOW' });
   }
 
   pause(): void {
+    this.micRequest++;
     this.deferredStep = false;
     void this.deps.bridge.stopWatch();
     void this.deps.bridge.hidePointer();
     this.dispatch({ type: 'PAUSE' });
   }
 
-  toggleMute(): void {
-    this.dispatch({ type: this.state.mode === 'muted' ? 'UNMUTE' : 'MUTE' });
-  }
-
   async sendTyped(text: string): Promise<void> {
     const clean = text.trim();
     if (!clean) return;
+    this.micRequest++;
     this.clearTransientError();
+    if (this.state.mode === 'listening') this.dispatch({ type: 'STOP_LISTENING' }); // typed instead of talking
     this.deps.transcript.addFinal('user', 'text', clean);
     if (this.answerPendingFill(clean)) return;
-    const idle = this.state.mode === 'waitingWake' || this.state.mode === 'autoPaused';
-    await this.askCoach(clean, this.deps.getSettings().speakTypedReplies, !idle);
+    await this.askCoach(clean, this.deps.getSettings().speakTypedReplies);
   }
 
   /** "Yes" to "Want me to put that in?" (button or voice). Also grants auto-fill for the session. */
@@ -213,8 +202,6 @@ export class CoachController {
     this.clearFollowUpTimer();
     this.clearPendingFinal();
     this.deps.recognizer.stop();
-    this.deps.vad.dispose();
-    this.deps.wake.dispose();
     this.disposed = true;
     this.listeners.clear();
   }
@@ -246,7 +233,7 @@ export class CoachController {
         this.clearFollowUpTimer();
         return;
       case 'askCoach':
-        if (e.type === 'USER_FINAL') void this.askCoach(e.text, true, true);
+        if (e.type === 'USER_FINAL') void this.askCoach(e.text, true);
         return;
       case 'stopCoach':
         this.stopCoach();
@@ -256,62 +243,19 @@ export class CoachController {
           this.dispatch({ type: 'BEEP_DONE' }),
         );
         return;
-      case 'micOn':
-        void this.micOn();
-        return;
-      case 'micOff':
-        d.vad.stop();
-        d.wake.stop();
-        return;
-      case 'vadNormal':
-        d.vad.setSensitivity('normal');
-        return;
-      case 'vadBargeIn':
-        this.coachSpeakSince = Date.now();
-        d.vad.setSensitivity('bargeIn');
-        return;
-    }
-  }
-
-  /** Starts VAD then the wake word; a mute or dispose that arrives meanwhile wins. */
-  private async micOn(): Promise<void> {
-    const cancelled = () => this.disposed || this.state.mode === 'muted';
-    try {
-      await this.deps.vad.start(this.vadCallbacks);
-      console.info('[coach] speech detection (VAD) running');
-      if (cancelled()) {
-        this.deps.vad.stop();
-        return;
-      }
-    } catch (err) {
-      console.error('VAD failed to start', err);
-      this.setView({ error: 'voiceEngineFailed', errorDetail: err instanceof Error ? err.message : String(err) });
-      if (cancelled()) return;
-    }
-    try {
-      console.info('[coach] starting wake word…');
-      await this.deps.wake.start(() => {
-        console.info('[coach] WAKE');
-        this.dispatch({ type: 'WAKE' });
-      });
-      console.info('[coach] wake word running');
-      if (cancelled()) this.deps.wake.stop();
-    } catch (err) {
-      console.warn('Wake word unavailable', err);
-      if (!this.view.error) this.setView({ error: 'wakeWordUnavailable' });
     }
   }
 
   // ---------- coach turns ----------
 
-  private async askCoach(userText: string, speak: boolean, listenAfter: boolean, auto = false): Promise<void> {
+  private async askCoach(userText: string, speak: boolean, auto = false): Promise<void> {
     this.stopCoach();
     this.turnSeq++;
     if (this.pendingFill) {
       this.pendingFill = null; // a new reply replaces any old offer
       this.setView({ pendingFill: null });
     }
-    const turn: Turn = { abort: new AbortController(), streamDone: false, listenAfter };
+    const turn: Turn = { abort: new AbortController(), streamDone: false };
     this.turn = turn;
     const { transcript, speaker, reply, bridge } = this.deps;
     const source = speak ? 'voice' : 'text';
@@ -386,7 +330,7 @@ export class CoachController {
     const turn = this.turn;
     if (!turn || !turn.streamDone || this.speakerBusy) return;
     this.turn = null;
-    this.dispatch({ type: 'COACH_TURN_DONE', listen: turn.listenAfter });
+    this.dispatch({ type: 'COACH_TURN_DONE' });
     if (this.deferredStep && this.canAutoAdvanceNow()) this.runAutoStep();
   }
 
@@ -467,7 +411,7 @@ export class CoachController {
   private sayOnly(text: string): void {
     this.stopCoach();
     this.turnSeq++;
-    this.turn = { abort: new AbortController(), streamDone: true, listenAfter: this.state.mode !== 'waitingWake' && this.state.mode !== 'autoPaused' };
+    this.turn = { abort: new AbortController(), streamDone: true };
     this.deps.transcript.addFinal('coach', 'voice', text);
     this.setView({ currentCoachLine: text });
     this.deps.speaker.speak(text);
@@ -497,14 +441,14 @@ export class CoachController {
   }
 
   private canAutoAdvanceNow(): boolean {
-    const { mode, userSpeaking } = this.state;
-    return !this.turn && !this.speakerBusy && !userSpeaking && !this.pendingFinal && (mode === 'listening' || mode === 'waitingWake');
+    // Only from idle: if the user pressed the mic, they're about to talk.
+    return !this.turn && !this.speakerBusy && !this.pendingFinal && this.state.mode === 'idle';
   }
 
   private runAutoStep(): void {
     this.deferredStep = false;
     this.autoSteps++;
-    void this.askCoach(AUTO_STEP_PROMPT, true, true, true);
+    void this.askCoach(AUTO_STEP_PROMPT, true, true);
   }
 
   private stopCoach(): void {
@@ -520,6 +464,8 @@ export class CoachController {
   // ---------- recognizer ----------
 
   private onUserPartial(text: string): void {
+    if (this.state.mode !== 'listening') return;
+    if (text.trim()) this.dispatch({ type: 'SPEECH_START' }); // words heard: no silence timeout now
     this.setView({ interimUser: [this.pendingFinal, text].filter(Boolean).join(' ') });
     if (this.pendingFinal) this.armFinalTimer();
   }
@@ -528,6 +474,7 @@ export class CoachController {
   private onUserFinal(text: string): void {
     const clean = text.trim();
     if (!clean || this.state.mode !== 'listening') return;
+    this.dispatch({ type: 'SPEECH_START' });
     this.pendingFinal = [this.pendingFinal, clean].filter(Boolean).join(' ');
     this.setView({ interimUser: this.pendingFinal });
     this.armFinalTimer();
@@ -543,7 +490,10 @@ export class CoachController {
       if (!text || this.state.mode !== 'listening') return;
       this.deferredStep = false;
       this.deps.transcript.addFinal('user', 'voice', text);
-      if (this.answerPendingFill(text)) return;
+      if (this.answerPendingFill(text)) {
+        this.dispatch({ type: 'STOP_LISTENING' }); // one question per press
+        return;
+      }
       this.dispatch({ type: 'USER_FINAL', text });
     }, FINAL_DEBOUNCE_MS);
   }

@@ -19,7 +19,7 @@ function useVoices(): string[] {
   return voices;
 }
 
-function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachError; detail?: string; onOpenSettings: () => void; onRetry: () => void }) {
+function ErrorBanner({ error, detail, onOpenSettings }: { error: CoachError; detail?: string; onOpenSettings: () => void }) {
   if (!error) return null;
   switch (error) {
     case 'missingApiKey':
@@ -31,8 +31,7 @@ function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachE
     case 'micDenied':
       return (
         <div className="banner">
-          <button className="link" onClick={openPermissionPage}>Allow microphone access</button>, then{' '}
-          <button className="link" onClick={onRetry}>Retry</button>.
+          <button className="link" onClick={openPermissionPage}>Allow microphone access</button>, then press the mic again.
         </div>
       );
     case 'invalidApiKey':
@@ -49,32 +48,19 @@ function ErrorBanner({ error, detail, onOpenSettings, onRetry }: { error: CoachE
           That Gemini model wasn't found. Check the model name in <button className="link" onClick={onOpenSettings}>Settings</button>.
         </div>
       );
-    case 'voiceEngineFailed':
-      return (
-        <div className="banner">
-          Speech detection failed to start{detail ? ` (${detail})` : ''}. <button className="link" onClick={onRetry}>Retry</button>
-        </div>
-      );
     case 'voiceFallback':
       return <div className="banner banner--info">The natural voice couldn't run{detail ? ` (${detail})` : ''}, so Chrome's voice is speaking instead.</div>;
     case 'replyFailed':
       return <div className="banner">Couldn't reach Gemini. Try again.</div>;
     case 'recognitionFailed':
-      return <div className="banner">Speech recognition stopped. Say "Hey Coach" or press 🎤 to try again.</div>;
-    case 'wakeWordUnavailable':
-      return (
-        <div className="banner banner--info">
-          The "Hey Coach" wake word couldn't start. Use the 🎤 button to talk, or <button className="link" onClick={onRetry}>Retry</button>.
-        </div>
-      );
+      return <div className="banner">Speech recognition stopped. Press the mic to try again.</div>;
   }
 }
 
 export default function App() {
-  const { view, entries, settings, controller, save, retry } = useCoach();
+  const { view, entries, settings, controller, save } = useCoach();
   const [showSettings, setShowSettings] = useState(false);
   const voices = useVoices();
-  const muted = view.mode === 'muted';
 
   return (
     <div className="panel">
@@ -101,15 +87,12 @@ export default function App() {
             <Orb mode={view.mode} />
             <p className="coach-line">{view.currentCoachLine || ' '}</p>
             <div className="controls">
-              <button className={`pill ${muted ? 'pill--on' : ''}`} onClick={() => controller.current?.toggleMute()} aria-pressed={muted}>
-                {muted ? '🎙 Unmute' : '🔇 Mute'}
-              </button>
-              <button className="pill" onClick={() => controller.current?.pause()} disabled={muted}>
-                ⏸ Pause
+              <button className="pill" title="Stop talking, listening and pointing" onClick={() => controller.current?.pause()}>
+                ⏹ Stop
               </button>
             </div>
           </section>
-          <ErrorBanner error={view.error} detail={view.errorDetail} onOpenSettings={() => setShowSettings(true)} onRetry={retry} />
+          <ErrorBanner error={view.error} detail={view.errorDetail} onOpenSettings={() => setShowSettings(true)} />
           <PageAccessBanner access={view.pageAccess} />
           <ChatHistory entries={entries} interimUser={view.interimUser} />
           <FillControls
@@ -119,7 +102,11 @@ export default function App() {
             onNo={() => controller.current?.declineFill()}
             onUndo={() => controller.current?.undoFill()}
           />
-          <Composer onSend={(t) => void controller.current?.sendTyped(t)} onTalkNow={() => controller.current?.talkNow()} talkDisabled={muted} />
+          <Composer
+            onSend={(t) => void controller.current?.sendTyped(t)}
+            onTalkNow={() => void controller.current?.talkNow()}
+            listening={view.mode === 'listening'}
+          />
         </>
       )}
     </div>

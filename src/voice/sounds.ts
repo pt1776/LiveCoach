@@ -27,7 +27,7 @@ function tone(freq: number, ms: number, volume: number): Promise<void> {
   );
 }
 
-/** Auto-pause beep. */
+/** Beep when listening stops after silence. */
 export const playBeep: PlaySound = () => tone(880, 150, 0.25);
-/** Short "I'm listening" tick after the wake word. */
+/** Short "I'm listening" tick when the mic button is pressed. */
 export const playTick: PlaySound = () => tone(1320, 60, 0.12);

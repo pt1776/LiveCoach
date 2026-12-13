@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type Settings } from '../core/settings';
 import { Transcript } from '../core/transcript';
 import type { HistoryTurn } from '../core/transcript';
-import type { Recognizer, ReplyProvider, Speaker, Vad, WakeWord } from '../voice/types';
+import type { Recognizer, ReplyProvider, Speaker } from '../voice/types';
 import type { PageContext } from '../page/context';
 import type { FillReply } from '../page/protocol';
 import type { TabBridge } from '../page/tabBridge';
-import { BARGE_IN_GRACE_MS, CoachController, FINAL_DEBOUNCE_MS, type CoachDeps, type CoachView } from './coachController';
+import { CoachController, FINAL_DEBOUNCE_MS, type CoachDeps, type CoachView } from './coachController';
 
 // ---------- fakes ----------
 class FakeRecognizer implements Recognizer {
@@ -39,25 +39,6 @@ class FakeSpeaker implements Speaker {
   onError(cb: (err: Error) => void) { this.e = cb; }
   fail(err: Error) { this.e?.(err); }
   finish() { this.busy = false; this.i?.(); }
-}
-
-class FakeVad implements Vad {
-  cb?: { onSpeechStart(): void; onSpeechEnd(): void };
-  start = vi.fn(async (cb: { onSpeechStart(): void; onSpeechEnd(): void }) => { this.cb = cb; });
-  setSensitivity = vi.fn();
-  stop = vi.fn();
-  dispose = vi.fn();
-  speechStart() { this.cb?.onSpeechStart(); }
-  speechEnd() { this.cb?.onSpeechEnd(); }
-}
-
-class FakeWake implements WakeWord {
-  onWake?: () => void;
-  fail = false;
-  start = vi.fn(async (cb: () => void) => { if (this.fail) throw new Error('no key'); this.onWake = cb; });
-  stop = vi.fn();
-  dispose = vi.fn();
-  wake() { this.onWake?.(); }
 }
 
 /** A reply stream the test drives chunk by chunk. */
@@ -108,7 +89,7 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 
 // ---------- setup ----------
 let settings: Settings;
-let deps: CoachDeps & { recognizer: FakeRecognizer; speaker: FakeSpeaker; vad: FakeVad; wake: FakeWake; reply: FakeReply; bridge: FakeBridge };
+let deps: CoachDeps & { recognizer: FakeRecognizer; speaker: FakeSpeaker; reply: FakeReply; bridge: FakeBridge };
 let c: CoachController;
 let view: CoachView;
 
@@ -119,8 +100,6 @@ async function make(overrides: Partial<CoachDeps> = {}) {
     reply: new FakeReply(),
     recognizer: new FakeRecognizer(),
     speaker: new FakeSpeaker(),
-    vad: new FakeVad(),
-    wake: new FakeWake(),
     beep: vi.fn(async () => {}),
     tick: vi.fn(async () => {}),
     micPermission: vi.fn(async () => true),
@@ -130,24 +109,21 @@ async function make(overrides: Partial<CoachDeps> = {}) {
   } as typeof deps;
   c = new CoachController(deps);
   c.subscribe((v) => (view = v));
-  await c.start();
 }
 
-/** Wake, say `text`, and get to 'thinking'. */
-function askByVoice(text: string) {
-  deps.wake.wake();
-  deps.vad.speechStart();
+/** Press the mic, say `text`, and get to 'thinking'. */
+async function askByVoice(text: string) {
+  await c.talkNow();
   deps.recognizer.final(text);
   vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
 }
 
-/** Get the coach speaking its first sentence, past the barge-in grace period. */
+/** Get the coach speaking its first sentence. */
 async function coachSpeaking(sentence = 'First step is long. ') {
-  askByVoice('help');
+  await askByVoice('help');
   await flush();
   deps.reply.push(sentence);
   await flush();
-  vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
 }
 
 beforeEach(() => {
@@ -158,27 +134,37 @@ afterEach(() => { c?.dispose(); vi.useRealTimers(); });
 
 // ---------- tests ----------
 describe('CoachController', () => {
-  it('recognition never starts while waiting for the wake word', async () => {
+  it('the mic stays off until the mic button is pressed', async () => {
     await make();
-    deps.vad.speechStart();
-    deps.vad.speechEnd();
+    expect(deps.micPermission).not.toHaveBeenCalled();
     expect(deps.recognizer.start).not.toHaveBeenCalled();
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
-  it('wake plays the tick and starts recognition in the same step', async () => {
+  it('pressing the mic checks permission, plays the tick and starts recognition', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
+    expect(deps.micPermission).toHaveBeenCalledTimes(1);
     expect(deps.tick).toHaveBeenCalledTimes(1);
     expect(deps.recognizer.start).toHaveBeenCalledTimes(1);
     expect(view.mode).toBe('listening');
+  });
+
+  it('pressing the mic while listening stops listening', async () => {
+    await make();
+    await c.talkNow();
+    await c.talkNow();
+    expect(deps.recognizer.stop).toHaveBeenCalled();
+    expect(view.mode).toBe('idle');
+    vi.advanceTimersByTime(settings.followUpWindowMs);
+    expect(deps.beep).not.toHaveBeenCalled();
   });
 
   it('final transcript asks the coach with history excluding the new text', async () => {
     await make();
     deps.transcript.addFinal('user', 'text', 'earlier');
     deps.transcript.addFinal('coach', 'text', 'reply');
-    askByVoice('how do I sell my car');
+    await askByVoice('how do I sell my car');
     await flush();
     expect(view.mode).toBe('thinking');
     expect(deps.recognizer.stop).toHaveBeenCalled();
@@ -189,7 +175,7 @@ describe('CoachController', () => {
 
   it('shows interim speech without adding it to the transcript', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     deps.recognizer.partial('how do');
     expect(view.interimUser).toBe('how do');
     expect(deps.transcript.entries()).toHaveLength(0);
@@ -200,9 +186,18 @@ describe('CoachController', () => {
     expect(view.interimUser).toBe('');
   });
 
+  it('ignores speech when the mic was not pressed', async () => {
+    await make();
+    deps.recognizer.partial('hello');
+    deps.recognizer.final('hello');
+    vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
+    expect(view.interimUser).toBe('');
+    expect(deps.reply.stream).not.toHaveBeenCalled();
+  });
+
   it('ignores empty finals', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     deps.recognizer.final('   ');
     vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
     expect(deps.reply.stream).not.toHaveBeenCalled();
@@ -211,7 +206,7 @@ describe('CoachController', () => {
 
   it('speaks the first sentence before the stream ends', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push('Open Marketplace. ');
     await flush();
@@ -222,7 +217,7 @@ describe('CoachController', () => {
 
   it('strips markdown from spoken and displayed text', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push('Click **Sell**.');
     deps.reply.push(null);
@@ -231,16 +226,14 @@ describe('CoachController', () => {
     expect(deps.transcript.entries().at(-1)).toMatchObject({ role: 'coach', text: 'Click Sell.', final: true });
   });
 
-  it('barge-in stops the coach and listens again', async () => {
+  it('pressing the mic while the coach speaks stops it and listens', async () => {
     await make();
     await coachSpeaking();
-    expect(deps.vad.setSensitivity).toHaveBeenLastCalledWith('bargeIn');
     const signal = deps.reply.calls[0]!.signal;
     deps.recognizer.start.mockClear();
-    deps.vad.speechStart();
+    await c.talkNow();
     expect(signal.aborted).toBe(true);
     expect(deps.speaker.stop).toHaveBeenCalled();
-    expect(deps.vad.setSensitivity).toHaveBeenLastCalledWith('normal');
     expect(deps.recognizer.start).toHaveBeenCalledTimes(1);
     expect(view.mode).toBe('listening');
     // Later chunks from the aborted stream are not spoken.
@@ -249,64 +242,63 @@ describe('CoachController', () => {
     expect(deps.speaker.spoken).toEqual(['First step is long.']);
   });
 
-  it('turn is done only when the stream ended and the speaker is idle', async () => {
+  it('turn is done only when the stream ended and the speaker is idle; then the mic stays off', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push('Step one. ');
     deps.reply.push(null);
     await flush();
     expect(view.mode).toBe('coachSpeaking');
     deps.speaker.finish();
-    expect(view.mode).toBe('listening');
-    vi.advanceTimersByTime(11999);
+    expect(view.mode).toBe('idle');
+    expect(deps.recognizer.start).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(settings.followUpWindowMs);
     expect(deps.beep).not.toHaveBeenCalled();
   });
 
-  it('follow-up timeout beeps and then waits for the wake word', async () => {
+  it('silence after pressing the mic beeps and goes back to idle', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     vi.advanceTimersByTime(12000);
     expect(deps.beep).toHaveBeenCalledTimes(1);
     expect(deps.recognizer.stop).toHaveBeenCalled();
     expect(view.mode).toBe('autoPaused');
     await flush();
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
-  it('speech resets the follow-up timer', async () => {
+  it('heard words stop the silence timeout', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     vi.advanceTimersByTime(11000);
-    deps.vad.speechStart();
+    deps.recognizer.partial('how do');
     vi.advanceTimersByTime(5000);
     expect(deps.beep).not.toHaveBeenCalled();
-    deps.vad.speechEnd();
-    vi.advanceTimersByTime(12000);
-    expect(deps.beep).toHaveBeenCalledTimes(1);
+    expect(view.mode).toBe('listening');
   });
 
-  it('uses the configured follow-up window', async () => {
+  it('uses the configured silence window', async () => {
     settings.followUpWindowMs = 3000;
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     vi.advanceTimersByTime(3000);
     expect(deps.beep).toHaveBeenCalledTimes(1);
   });
 
-  it('missing API key shows an error and returns to listening', async () => {
+  it('missing API key shows an error and goes back to idle', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push(new Error('missingApiKey'));
     await flush();
     expect(view.error).toBe('missingApiKey');
-    expect(view.mode).toBe('listening');
+    expect(view.mode).toBe('idle');
   });
 
   it('a stream failing midway keeps what was said and shows an error', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push('Step one. ');
     await flush();
@@ -315,44 +307,50 @@ describe('CoachController', () => {
     deps.speaker.finish();
     expect(deps.transcript.entries().at(-1)).toMatchObject({ role: 'coach', text: 'Step one.', final: true });
     expect(view.error).toBe('replyFailed');
-    expect(view.mode).toBe('listening');
-    vi.advanceTimersByTime(settings.followUpWindowMs);
-    expect(deps.beep).toHaveBeenCalledTimes(1);
+    expect(view.mode).toBe('idle');
   });
 
-  it('mic denied stops start-up with an error', async () => {
-    await make({ micPermission: vi.fn(async () => false) });
+  it('mic denied on press shows an error and does not listen; a later granted press clears it', async () => {
+    const micPermission = vi.fn(async () => false);
+    await make({ micPermission });
+    await c.talkNow();
     expect(view.error).toBe('micDenied');
-    expect(deps.vad.start).not.toHaveBeenCalled();
+    expect(deps.recognizer.start).not.toHaveBeenCalled();
+    expect(view.mode).toBe('idle');
+    micPermission.mockResolvedValue(true);
+    await c.talkNow();
+    expect(view.error).toBeNull();
+    expect(view.mode).toBe('listening');
   });
 
-  it('recognizer not-allowed error shows micDenied and pauses', async () => {
+  it('Stop during the permission check cancels the press', async () => {
+    let release!: (ok: boolean) => void;
+    await make({ micPermission: vi.fn(() => new Promise<boolean>((r) => (release = r))) });
+    const pressing = c.talkNow();
+    c.pause();
+    release(true);
+    await pressing;
+    expect(view.mode).toBe('idle');
+    expect(deps.recognizer.start).not.toHaveBeenCalled();
+  });
+
+  it('recognizer not-allowed error shows micDenied and stops', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     deps.recognizer.error('not-allowed');
     expect(view.error).toBe('micDenied');
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
   it('recognizer no-speech error is ignored', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     deps.recognizer.error('no-speech');
     expect(view.error).toBeNull();
     expect(view.mode).toBe('listening');
   });
 
-  it('wake word unavailable still allows talk-now', async () => {
-    const wake = new FakeWake();
-    wake.fail = true;
-    await make({ wake });
-    expect(view.error).toBe('wakeWordUnavailable');
-    c.talkNow();
-    expect(view.mode).toBe('listening');
-    expect(deps.recognizer.start).toHaveBeenCalled();
-  });
-
-  it('typed message with voice replies on is spoken', async () => {
+  it('typed message with voice replies on is spoken, and the mic stays off', async () => {
     await make();
     const p = c.sendTyped('what about pricing?');
     await flush();
@@ -364,21 +362,23 @@ describe('CoachController', () => {
     expect(deps.speaker.speak).toHaveBeenCalledWith('Check similar cars.');
     expect(view.mode).toBe('coachSpeaking');
     deps.speaker.finish();
-    // Typed while idle: don't open the mic afterwards.
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
     expect(deps.recognizer.start).not.toHaveBeenCalled();
+    expect(deps.micPermission).not.toHaveBeenCalled();
   });
 
-  it('typed message while listening keeps the follow-up window', async () => {
+  it('typing while listening stops listening', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     const p = c.sendTyped('and then?');
+    expect(deps.recognizer.stop).toHaveBeenCalled();
     await flush();
     deps.reply.push('Add photos. ');
     deps.reply.push(null);
     await p;
     deps.speaker.finish();
-    expect(view.mode).toBe('listening');
+    expect(view.mode).toBe('idle');
+    expect(deps.recognizer.start).toHaveBeenCalledTimes(1);
   });
 
   it('typed message with voice replies off is only shown', async () => {
@@ -391,43 +391,12 @@ describe('CoachController', () => {
     await p;
     expect(deps.speaker.speak).not.toHaveBeenCalled();
     expect(deps.transcript.entries().at(-1)).toMatchObject({ role: 'coach', source: 'text', text: 'Check similar cars.', final: true });
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
-  it('typed message while muted is spoken but the mic stays off', async () => {
+  it('Stop ends the coach and goes idle', async () => {
     await make();
-    c.toggleMute();
-    expect(view.mode).toBe('muted');
-    deps.vad.start.mockClear();
-    const p = c.sendTyped('hi');
-    await flush();
-    deps.reply.push('Hello. ');
-    deps.reply.push(null);
-    await p;
-    expect(deps.speaker.speak).toHaveBeenCalledWith('Hello.');
-    deps.speaker.finish();
-    expect(view.mode).toBe('muted');
-    expect(deps.vad.start).not.toHaveBeenCalled();
-    expect(deps.recognizer.start).not.toHaveBeenCalled();
-  });
-
-  it('mute turns mic off and unmute turns it back on', async () => {
-    await make();
-    c.toggleMute();
-    expect(deps.vad.stop).toHaveBeenCalled();
-    expect(deps.wake.stop).toHaveBeenCalled();
-    deps.vad.start.mockClear();
-    deps.wake.start.mockClear();
-    c.toggleMute();
-    await flush();
-    expect(view.mode).toBe('waitingWake');
-    expect(deps.vad.start).toHaveBeenCalledTimes(1);
-    expect(deps.wake.start).toHaveBeenCalledTimes(1);
-  });
-
-  it('pause stops the coach and waits for the wake word', async () => {
-    await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push('Talking now. ');
     await flush();
@@ -436,18 +405,17 @@ describe('CoachController', () => {
     expect(signal.aborted).toBe(true);
     expect(deps.speaker.stop).toHaveBeenCalled();
     expect(deps.recognizer.stop).toHaveBeenCalled();
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
   it('starting a new turn clears an old error', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push(new Error('boom'));
     await flush();
     expect(view.error).toBe('replyFailed');
-    c.pause();
-    deps.wake.wake();
+    await c.talkNow();
     expect(view.error).toBeNull();
   });
 
@@ -455,17 +423,17 @@ describe('CoachController', () => {
 
   it('an empty reply shows an error', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push(null);
     await flush();
     expect(view.error).toBe('replyFailed');
-    expect(view.mode).toBe('listening');
+    expect(view.mode).toBe('idle');
   });
 
   it('classifies an invalid key error', async () => {
     await make();
-    askByVoice('help');
+    await askByVoice('help');
     await flush();
     deps.reply.push(new Error('API key not valid. Please pass a valid API key.'));
     await flush();
@@ -474,7 +442,7 @@ describe('CoachController', () => {
 
   it('waits for a pause before answering, joining final segments', async () => {
     await make();
-    deps.wake.wake();
+    await c.talkNow();
     deps.recognizer.final('how do I');
     vi.advanceTimersByTime(FINAL_DEBOUNCE_MS - 100);
     deps.recognizer.partial('um list');
@@ -488,69 +456,20 @@ describe('CoachController', () => {
     expect(deps.transcript.entries().filter((e) => e.role === 'user')).toHaveLength(1);
   });
 
-  it('ignores barge-in during the grace period after the coach starts', async () => {
+  it('dispose stops recognition', async () => {
     await make();
-    askByVoice('help');
-    await flush();
-    deps.reply.push('Step one. ');
-    await flush();
-    deps.speaker.stop.mockClear();
-    deps.vad.speechStart();
-    expect(view.mode).toBe('coachSpeaking');
-    expect(deps.speaker.stop).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
-    deps.vad.speechStart();
-    expect(view.mode).toBe('listening');
-  });
-
-  it('talk-now while the coach speaks interrupts it', async () => {
-    await make();
-    await coachSpeaking();
-    c.talkNow();
-    expect(deps.speaker.stop).toHaveBeenCalled();
-    expect(view.mode).toBe('listening');
-  });
-
-  it('a VAD start failure shows the engine error and still starts the wake word', async () => {
-    const vad = new FakeVad();
-    vad.start = vi.fn(async () => { throw new Error('ort wasm failed'); });
-    await make({ vad });
-    expect(view.error).toBe('voiceEngineFailed');
-    expect(view.errorDetail).toContain('ort wasm failed');
-    expect(deps.wake.start).toHaveBeenCalled();
-  });
-
-  it('muting while the mic is still starting turns it off once started', async () => {
-    let release!: () => void;
-    const vad = new FakeVad();
-    vad.start = vi.fn(() => new Promise<void>((r) => (release = r)));
-    deps = undefined as never;
-    const starting = make({ vad });
-    await flush();
-    c.toggleMute();
-    vad.stop.mockClear();
-    release();
-    await starting;
-    await flush();
-    expect(view.mode).toBe('muted');
-    expect(vad.stop).toHaveBeenCalled();
-    expect(deps.wake.start).not.toHaveBeenCalled();
-  });
-
-  it('dispose releases the voice engines', async () => {
-    await make();
+    await c.talkNow();
     c.dispose();
-    expect(deps.vad.dispose).toHaveBeenCalled();
-    expect(deps.wake.dispose).toHaveBeenCalled();
+    expect(deps.recognizer.stop).toHaveBeenCalled();
   });
 
-  it('a beep that never finishes still returns to waiting', async () => {
+  it('a beep that never finishes still returns to idle', async () => {
     await make({ beep: vi.fn(() => new Promise<void>(() => {})) });
-    deps.wake.wake();
+    await c.talkNow();
     vi.advanceTimersByTime(settings.followUpWindowMs);
     expect(view.mode).toBe('autoPaused');
     await vi.advanceTimersByTimeAsync(1000);
-    expect(view.mode).toBe('waitingWake');
+    expect(view.mode).toBe('idle');
   });
 
   it("shows a note when the natural voice fails and Chrome's voice takes over", async () => {
@@ -565,7 +484,7 @@ describe('CoachController', () => {
 describe('CoachController v0.2', () => {
   /** Ask by voice and let the bridge calls resolve. */
   async function ask(text: string) {
-    askByVoice(text);
+    await askByVoice(text);
     await flush();
   }
   async function reply(...chunks: string[]) {
@@ -573,7 +492,9 @@ describe('CoachController v0.2', () => {
     deps.reply.push(null);
     await flush();
   }
+  /** Press the mic again and say `text`. */
   async function sayNext(text: string) {
+    await c.talkNow();
     deps.recognizer.final(text);
     vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
     await flush();
@@ -657,7 +578,7 @@ describe('CoachController v0.2', () => {
     expect(deps.bridge.stopWatch).toHaveBeenCalled();
   });
 
-  it('defers a step-done while the coach is still talking, and drops it if the user speaks first', async () => {
+  it('defers a step-done while the coach is still talking, and drops it if the user presses the mic first', async () => {
     await make();
     await ask('how do I sell this');
     await reply('<say>Click Create new listing.</say><target>12|Click here</target><kind>ui</kind>');
@@ -671,8 +592,7 @@ describe('CoachController v0.2', () => {
     await reply('<say>Now add photos.</say><target>4|Click</target><kind>ui</kind>');
     deps.bridge.stepDone();
     await flush();
-    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
-    deps.vad.speechStart(); // the user talks over it
+    await c.talkNow(); // the user presses the mic to talk over it
     deps.speaker.finish();
     await flush();
     expect(deps.reply.calls).toHaveLength(2);
@@ -777,7 +697,7 @@ describe('CoachController v0.2', () => {
 // ---------- v0.2 review fixes ----------
 describe('CoachController v0.2 review fixes', () => {
   async function ask(text: string) {
-    askByVoice(text);
+    await askByVoice(text);
     await flush();
   }
   async function reply(...chunks: string[]) {
@@ -785,7 +705,9 @@ describe('CoachController v0.2 review fixes', () => {
     deps.reply.push(null);
     await flush();
   }
+  /** Press the mic again and say `text`. */
   async function sayNext(text: string) {
+    await c.talkNow();
     deps.recognizer.final(text);
     vi.advanceTimersByTime(FINAL_DEBOUNCE_MS);
     await flush();
@@ -798,8 +720,7 @@ describe('CoachController v0.2 review fixes', () => {
     deps.bridge.point = vi.fn(() => new Promise<boolean>((r) => (releasePoint = () => r(true))));
     await ask('what should I write here');
     await reply('<say>Try this.</say><target>3|This line</target><fill mode="insert">Hello.</fill><kind>ui</kind>');
-    vi.advanceTimersByTime(BARGE_IN_GRACE_MS);
-    deps.vad.speechStart(); // barge-in while the turn is still pointing
+    await c.talkNow(); // interrupt while the turn is still pointing
     releasePoint();
     await flush();
     expect(deps.bridge.watchStep).not.toHaveBeenCalled();
@@ -852,7 +773,6 @@ describe('CoachController v0.2 review fixes', () => {
     await ask('what should I write here');
     await reply('<say>Try this.</say><fill mode="insert">Hello.</fill>');
     expect(view.pendingFill).not.toBeNull();
-    c.talkNow();
     await sayNext('how do I share this doc');
     expect(view.pendingFill).toBeNull();
   });
@@ -886,6 +806,7 @@ describe('CoachController v0.2 review fixes', () => {
     await ask('how do I sell this');
     await reply('<say>Click it.</say><target>2|Click</target><kind>ui</kind>');
     deps.speaker.finish();
+    await c.talkNow();
     deps.recognizer.final('wait');
     deps.bridge.stepDone(); // arrives during the pause-detection window
     await flush();

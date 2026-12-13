@@ -1,13 +1,11 @@
 import type { Mode } from '../core/listeningMachine';
-import { WAKE_PHRASE } from '../voice/wakePhrase';
 
 export const ORB_STYLE: Record<Mode, { color: string; label: string }> = {
-  waitingWake: { color: '#9ca3af', label: `Say "${WAKE_PHRASE}"` },
+  idle: { color: '#9ca3af', label: 'Type, or press the mic to talk' },
   listening: { color: '#22c55e', label: 'Listening…' },
   thinking: { color: '#a855f7', label: 'Thinking…' },
   coachSpeaking: { color: '#3b82f6', label: 'Speaking…' },
-  autoPaused: { color: '#f59e0b', label: 'Paused' },
-  muted: { color: '#ef4444', label: 'Muted' },
+  autoPaused: { color: '#f59e0b', label: "Didn't hear anything" },
 };
 
 export function Orb({ mode }: { mode: Mode }) {

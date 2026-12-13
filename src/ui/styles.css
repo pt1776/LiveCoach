@@ -59,6 +59,16 @@ button:disabled { opacity: 0.45; cursor: default; }
 .composer { display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
 .composer input { flex: 1; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
 .composer input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.mic-btn {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0;
+  background: #ef4444; color: #fff; font-size: 18px; line-height: 1;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); transition: background 150ms, box-shadow 150ms;
+}
+.mic-btn:hover { background: #dc2626; }
+.mic-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mic-btn--on { background: #dc2626; animation: mic-live 1.2s ease-in-out infinite; }
+@keyframes mic-live { 50% { box-shadow: 0 0 0 7px rgb(239 68 68 / 0.25); } }
+@media (prefers-reduced-motion: reduce) { .mic-btn--on { animation: none; } }
 
 .settings { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; overflow-y: auto; }
 .settings h2 { margin: 0 0 6px; font-size: 16px; }
